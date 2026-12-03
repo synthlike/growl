@@ -123,3 +123,14 @@ func TestPick(t *testing.T) {
 		}
 	}
 }
+
+func TestParseLineComments(t *testing.T) {
+	es, err := Parse("GET https://x/a # one\nHTTP 201# two\n[Asserts] # three\nstatus == 201\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := es[0]
+	if e.URL != "https://x/a" || e.Response == nil || e.Response.Status != 201 || len(e.Response.Asserts) != 1 {
+		t.Errorf("entry = %+v, response = %+v", e, e.Response)
+	}
+}
