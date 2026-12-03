@@ -72,11 +72,12 @@ type Response struct {
 	Asserts  []Assert
 }
 
+// Request, HTTP and section lines may end with a # comment, as in hurl.
 var (
-	methodRe  = regexp.MustCompile(`^([A-Z]+)\s+(\S+)$`)
-	statusRe  = regexp.MustCompile(`^HTTP(?:/(1\.0|1\.1|2|3))?\s+([0-9]{3}|\*)$`)
+	methodRe  = regexp.MustCompile(`^([A-Z]+)\s+(\S+)(?:\s+#.*)?$`)
+	statusRe  = regexp.MustCompile(`^HTTP(?:/(1\.0|1\.1|2|3))?\s+([0-9]{3}|\*)\s*(?:#.*)?$`)
 	headerRe  = regexp.MustCompile("^([A-Za-z0-9!#$%&'*+.^_`|~-]+)\\s*:\\s*(.*)$")
-	sectionRe = regexp.MustCompile(`^\[([A-Za-z]+)\]$`)
+	sectionRe = regexp.MustCompile(`^\[([A-Za-z]+)\]\s*(?:#.*)?$`)
 )
 
 // sections are Hurl's section names; true marks the ones growl supports.
