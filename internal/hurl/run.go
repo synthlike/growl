@@ -39,12 +39,15 @@ type Runner struct {
 	// OnSecret receives each value captured with redact, before it can be
 	// printed, so output can hide it.
 	OnSecret func(string)
-	// Signer, if set, rewrites each request before it's sent and, when it
-	// asks to, the response before it's printed and checked.
+	// Encrypter, if set, replaces each request's body, then its response's.
+	Encrypter Encrypter
+	// Signer, if set, adds headers and query parameters to each request,
+	// after it's encrypted.
 	Signer Signer
 
 	captures map[string]any
 	jar      *cookiejar.Jar
+	notes    []string // what the encrypter and signer did to this request
 }
 
 // NewClient returns a client that, like hurl by default, doesn't follow
@@ -87,14 +90,29 @@ func (r *Runner) Run(ctx context.Context, e Entry) error {
 		return err
 	}
 	r.addCookies(req)
-	var sent Message
-	var state []byte
+	r.notes = nil
+	var enc *Encrypted
+	if r.Encrypter != nil {
+		if enc, err = r.encrypt(ctx, e.Line, req); err != nil {
+			return err
+		}
+		defer enc.Close()
+	}
 	if r.Signer != nil {
-		if req, sent, state, err = r.sign(ctx, e.Line, req); err != nil {
+		if err := r.sign(ctx, e.Line, req); err != nil {
+			return err
+		}
+	}
+	var sent Message
+	if enc != nil {
+		if sent, err = message(req); err != nil {
 			return err
 		}
 	}
 	fmt.Fprintf(r.Out, "%s %s\n", req.Method, req.URL)
+	for _, n := range r.notes {
+		fmt.Fprintln(r.Out, n)
+	}
 	start := time.Now()
 	hr, err := r.Client.Do(req)
 	if err != nil {
@@ -106,18 +124,14 @@ func (r *Runner) Run(ctx context.Context, e Entry) error {
 	if err != nil {
 		return &Error{Line: e.Line, Msg: "reading the response: " + err.Error(), Code: ExitRuntime}
 	}
-	if state != nil {
-		got := Message{Status: hr.StatusCode, Header: hr.Header, Body: data}
-		opened, err := r.Signer.Open(ctx, e.Line, sent, got, state)
-		if err != nil {
-			return &Error{Line: e.Line, Msg: "signer: " + err.Error(), Code: ExitRuntime}
-		}
-		hr.Header, data = opened.Header, opened.Body
-		if hr.Header == nil {
-			hr.Header = http.Header{}
+	dur := time.Since(start)
+	if enc != nil {
+		got := Message{Status: hr.StatusCode, Header: hr.Header.Clone(), Body: data}
+		if data, err = enc.Decrypt(ctx, sent, got); err != nil {
+			return &Error{Line: e.Line, Msg: "decrypt: " + err.Error(), Code: ExitRuntime}
 		}
 	}
-	resp := &response{Response: hr, data: data, dur: time.Since(start)}
+	resp := &response{Response: hr, data: data, dur: dur}
 
 	// Captures come first: redacted values must be hidden before the body
 	// is printed, and asserts may use them.
@@ -128,6 +142,9 @@ func (r *Runner) Run(ctx context.Context, e Entry) error {
 	}
 
 	fmt.Fprintf(r.Out, "%s %s  %s\n", hr.Proto, hr.Status, resp.dur.Round(time.Millisecond))
+	if enc != nil {
+		fmt.Fprintf(r.Out, "# body decrypted by %s\n", r.Encrypter.Name())
+	}
 	if r.Headers {
 		for _, k := range slices.Sorted(maps.Keys(hr.Header)) {
 			for _, v := range hr.Header[k] {

@@ -184,35 +184,34 @@ func TestVariableFlags(t *testing.T) {
 	}
 }
 
-func TestSigner(t *testing.T) {
+func TestSignerAndEncrypt(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, r.Header.Get("X-Sig")+"\n")
+		b, _ := io.ReadAll(r.Body)
+		io.WriteString(w, r.Header.Get("X-Sig")+" "+string(b)+"\n")
 	}))
 	defer srv.Close()
 	sign := func(sig string) string {
-		return `cat >/dev/null; echo '{"request": {"headers": [["X-Sig", "` + sig + `"]]}, "secrets": ["` + sig + `"]}'`
+		return `cat >/dev/null; echo '{"headers": [["X-Sig", "` + sig + `"]]}'`
 	}
+	// "c2VhbGVk" is "sealed", "b3BlbmVk" is "opened".
+	encrypt := `cat >/dev/null; [ "$1" = request ] && echo '{"body": "c2VhbGVk"}' || echo '{"body": "b3BlbmVk"}'; :`
 	for _, tc := range []struct {
 		args []string
-		env  string
+		env  map[string]string
 		want string
 	}{
-		// -signer wins over an env signer that wouldn't hide its value, and its secret is hidden.
-		{[]string{"-signer", sign("flag-sig")}, `cat >/dev/null; echo '{"request": {"headers": [["X-Sig", "env-sig"]]}}'`, "***\n"},
-		{nil, sign("env-sig"), "***\n"},
-		{nil, "", "\nnone\n"},
+		{[]string{"-signer", sign("flag")}, map[string]string{"GROWL_SIGNER": sign("env")}, "# signed by " + sign("flag") + ": X-Sig\nHTTP/1.1 200 OK"},
+		{nil, map[string]string{"GROWL_SIGNER": sign("env")}, "# signed by " + sign("env") + ": X-Sig\n"},
+		{nil, nil, "\nHTTP/1.1 200 OK"},
+		{[]string{"-encrypt", encrypt}, nil, "# encrypted by " + encrypt + ": body\n"},
+		{nil, map[string]string{"GROWL_ENCRYPT": encrypt}, "# body decrypted by " + encrypt + "\nopened\n"},
 	} {
-		getenv := func(k string) (string, bool) {
-			if k == "GROWL_SIGNER" && tc.env != "" {
-				return tc.env, true
-			}
-			return "", false
-		}
+		getenv := func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok }
 		var out strings.Builder
 		args := append(tc.args, "-stdin", "a.hurl")
-		code := run(context.Background(), args, strings.NewReader("GET "+srv.URL+"\nX-Sig: none\n"), &out, io.Discard, getenv, nil)
-		if code != 0 || !strings.HasSuffix(out.String(), tc.want) || strings.Contains(out.String(), "-sig") {
-			t.Errorf("%v / %q: code %d, output %q", tc.args, tc.env, code, out.String())
+		code := run(context.Background(), args, strings.NewReader("POST "+srv.URL+"\nX-Sig: none\n`plain`\n"), &out, io.Discard, getenv, nil)
+		if code != 0 || !strings.Contains(out.String(), tc.want) {
+			t.Errorf("%v / %v: code %d, output %q, want %q in it", tc.args, tc.env, code, out.String(), tc.want)
 		}
 	}
 }

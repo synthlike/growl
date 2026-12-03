@@ -118,7 +118,8 @@ responses, so run a login request with `-to`.
 | `-stdin` | Read the file's text from stdin; the argument only names it (for unsaved editor buffers) |
 | `-i` | Also print response headers |
 | `-timeout d` | Give up on a request after `d`, such as `30s` (default: never) |
-| `-signer cmd` | Sign each request (and decrypt its response) with a command; default `$GROWL_SIGNER` |
+| `-signer cmd` | Add headers or query parameters to each request with a command; default `$GROWL_SIGNER` |
+| `-encrypt cmd` | Encrypt each request's body, and decrypt its response's, with a command; default `$GROWL_ENCRYPT` |
 
 ## Variables and secrets
 
@@ -234,56 +235,83 @@ The pattern is a `"string"`, where `\\` stands for one backslash, or a
 `regex` reads the body. Without a match, or without a group, it selects
 nothing.
 
-## Signing requests
+## Signing and encrypting requests
 
 Many APIs want each request signed (HMAC or RSA over the method, path,
-timestamp and body), or the body encrypted (AES, with the key wrapped in
-RSA). Each API defines its own scheme, so growl doesn't build any in. A
-command you supply does the signing:
+timestamp and body), and some want the body encrypted (AES, with the key
+wrapped in RSA). Each API defines its own scheme, so growl doesn't build
+any in. Commands you supply do the work, and growl says what they did:
 
-```sh
-HMAC_SECRET=… growl -signer examples/signers/hmac-sha256.sh api.hurl
+```console
+$ HMAC_SECRET=… growl -signer examples/signers/hmac-sha256.sh api.hurl
+POST https://api.example.com/orders?dry=true
+# signed by examples/signers/hmac-sha256.sh: X-Signature, X-Timestamp
+HTTP/2.0 200 OK  212ms
+...
 ```
 
-Before each request, the command gets the request as JSON on stdin. It
-writes the request to send on stdout:
+Each command reads one JSON object on stdin and writes one on stdout. A
+request looks like this; headers are sorted by name and always include
+`Host`, and the body is always base64:
 
 ```json
-{"phase": "request", "file": "api.hurl", "line": 12,
- "request": {"method": "POST", "url": "https://api.example.com/orders?dry=true",
-             "headers": [["Content-Type", "application/json"]],
-             "body": "{\"sku\": \"w\"}"}}
+{"method": "POST",
+ "url": "https://api.example.com/orders?dry=true",
+ "headers": [["Content-Type", "application/json"], ["Host", "api.example.com"]],
+ "body": "eyJza3UiOiAidyJ9"}
 ```
+
+A response is `{"status": 200, "headers": [[…]], "body": "…"}`.
+
+**`-signer cmd`** gets the request as it will be sent and answers with
+headers to set and query parameters to append, both optional. It can't
+change the body:
 
 ```json
-{"request": {"headers": [["Content-Type", "application/json"],
-                         ["X-Signature", "…"]]}}
+{"headers": [["X-Timestamp", "…"], ["X-Signature", "…"]],
+ "query": [["signature", "…"]]}
 ```
 
-Fields left out stay as they were. `headers`, when given, replaces them
-all. Other fields are ignored, so `jq '.request.headers += [["X-Sig", $s]]'`
-on the input works. A body that isn't UTF-8 travels as `body_base64`.
+**`-encrypt cmd`** runs twice for each request. `cmd request` runs first,
+before signing; it gets the request and answers with the body to send
+and, optionally, headers to set: `{"body": "…", "headers": [[…]]}`. Once the
+response is in, `cmd response` gets `{"request": …, "response": …}`, the
+request as sent and the response as received, and answers with the body to
+print and check: `{"body": "…"}`. The response's status and headers stay
+the server's, so checks on them test the server. To leave a body as it is,
+return the one you got.
 
-To decrypt responses, return a `state` too, such as the AES key. growl then
-calls the command again with `"phase": "response"`, the request as sent,
-the `state` and the `response` (`status`, `headers`, body). It answers with
-`{"response": {…}}`, and growl prints and checks that response instead.
-List any values to hide from the output under `"secrets"`.
+The two calls for one request share `$GROWL_STATE`, a private directory
+growl removes afterwards: a key made for the request can be kept there for
+its response, and never passes through growl.
 
-If the command exits non-zero, the request fails with what it wrote to
-stderr. In `examples/signers` (they need jq and openssl):
+The rules:
+
+- The order is encrypt, sign, send, then decrypt.
+- Headers a command returns replace any of the same name. `Content-Length`
+  can't be set.
+- Unknown fields are an error, so a typo doesn't quietly send an unsigned
+  request.
+- Every call gets `$GROWL_FILE` and `$GROWL_LINE`. Its stderr is shown, and
+  a non-zero exit fails the request with it.
+- The word `request` or `response` goes after the command, as if typed
+  there, so a command can be a script path with arguments.
+
+In `examples/signers` (they need jq, openssl and xxd), each checked by
+`go test ./examples/...` against a server that verifies it:
 
 | Script | What it does |
 | --- | --- |
-| `hmac-sha256.sh` | HMAC-SHA256 of method, path, timestamp and body hash, in `X-Signature` |
-| `rsa-sha256.sh` | The same string, signed with an RSA private key |
-| `aes-rsa.sh` | AES-256 body with an RSA-OAEP-wrapped key; decrypts the response |
+| `hmac-sha256.sh` | `-signer`: HMAC-SHA256 of method, path, timestamp and body hash, in `X-Signature` |
+| `rsa-sha256.sh` | `-signer`: the same string, signed with an RSA private key |
+| `aes-rsa.sh` | `-encrypt`: AES-256 body with an RSA-OAEP-wrapped key; decrypts the response |
 
-Copy one and change it to match your API. In hiss, set `GROWL_SIGNER` in
-an environment's script to sign every request in that environment.
+Copy one and change it to match your API. In hiss, set `GROWL_SIGNER` or
+`GROWL_ENCRYPT` in an environment's script to use them for every request in
+that environment; the output still says when they ran.
 
-Signing is growl's own. The files stay plain hurl, but under hurl they go
-out unsigned.
+Signing and encryption are growl's own. The files stay plain hurl, but
+under hurl they go out unsigned and unencrypted.
 
 ## What's supported
 
@@ -314,7 +342,8 @@ unsupported feature and its line. It never quietly skips part of a file.
 - Plain environment variables work, as well as `GROWL_VARIABLE_name`. hurl
   reads only `HURL_VARIABLE_name`, `--variable` and `--variables-file`.
 - `-line`, `-to` and `-stdin` are growl's own options.
-- `-signer` and `GROWL_SIGNER` are growl's own. hurl has no signing hook.
+- `-signer`, `-encrypt`, `GROWL_SIGNER` and `GROWL_ENCRYPT` are growl's own.
+  hurl has no hooks for signing or encryption.
 - Output: growl always prints each request and response, and hides secrets.
   Exit codes match hurl: 1 usage, 2 parse, 3 runtime, 4 assert.
 
