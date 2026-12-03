@@ -11,12 +11,8 @@ import (
 	"testing"
 )
 
-// rot13 signs requests with a header, "encrypts" bodies with rot13 and
-// "decrypts" responses that say they're encrypted.
-type rot13 struct{ opened int }
-
 func rot(b []byte) []byte {
-	out := bytes.Map(func(r rune) rune {
+	return bytes.Map(func(r rune) rune {
 		switch {
 		case r >= 'a' && r <= 'z':
 			return 'a' + (r-'a'+13)%26
@@ -25,83 +21,119 @@ func rot(b []byte) []byte {
 		}
 		return r
 	}, b)
-	return out
 }
 
-func (s *rot13) Sign(_ context.Context, line int, m Message) (Message, []byte, error) {
+// rot13 "encrypts" bodies with rot13 and records what it saw.
+type rot13 struct {
+	saw     Message // the request it encrypted
+	sent    Message // the request Decrypt was given
+	closed  int
+	failing string // a URL part that makes Encrypt fail
+}
+
+func (e *rot13) Name() string { return "rot13" }
+
+func (e *rot13) Encrypt(_ context.Context, line int, m Message) (*Encrypted, error) {
+	if e.failing != "" && strings.Contains(m.URL, e.failing) {
+		return nil, errors.New("no key")
+	}
+	e.saw = m
+	return &Encrypted{
+		Body:   rot(m.Body),
+		Header: http.Header{"Content-Type": {"text/rot13"}, "X-Key": {"k"}},
+		Close:  func() { e.closed++ },
+		Decrypt: func(_ context.Context, req, resp Message) ([]byte, error) {
+			e.sent = req
+			if resp.Header.Get("X-Encrypted") == "" {
+				return resp.Body, nil
+			}
+			return rot(resp.Body), nil
+		},
+	}, nil
+}
+
+// headerSigner signs with the method and body it sees, and records it.
+type headerSigner struct{ saw []Message }
+
+func (s *headerSigner) Name() string { return "sig" }
+
+func (s *headerSigner) Sign(_ context.Context, line int, m Message) (*Signed, error) {
+	s.saw = append(s.saw, m)
 	if strings.Contains(m.URL, "fail") {
-		return m, nil, errors.New("no key")
+		return nil, errors.New("no key")
 	}
-	m.Header.Set("X-Sig", m.Method+" "+m.Header.Get("Host"))
-	m.Header.Set("Host", "signed.example")
-	m.Body = rot(m.Body)
-	if strings.Contains(m.URL, "plain") {
-		return m, nil, nil
-	}
-	return m, []byte(`{"k":1}`), nil
+	return &Signed{
+		Header: http.Header{"X-Sig": {m.Method + " " + string(m.Body)}, "Host": {"signed.example"}},
+		Query:  [][2]string{{"sig", "a b"}},
+	}, nil
 }
 
-func (s *rot13) Open(_ context.Context, line int, req, resp Message, state []byte) (Message, error) {
-	s.opened++
-	if string(state) != `{"k":1}` || req.Header.Get("X-Sig") == "" {
-		return resp, errors.New("lost state")
-	}
-	resp.Body = rot(resp.Body)
-	resp.Header = http.Header{"X-Opened": {"yes"}}
-	return resp, nil
-}
-
-func TestRunSigner(t *testing.T) {
-	var sig, host, body string
+func TestRunEncryptAndSign(t *testing.T) {
+	var got *http.Request
+	var body string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		sig, host, body = r.Header.Get("X-Sig"), r.Host, string(b)
+		got, body = r, string(b)
+		w.Header().Set("X-Encrypted", "yes")
 		io.WriteString(w, `{"anzr": "Qhar"}`) // {"name": "Dune"}
 	}))
 	defer srv.Close()
-	s := &rot13{}
+	e, s := &rot13{}, &headerSigner{}
 	var out strings.Builder
-	r := &Runner{Client: NewClient(0), Out: &out, Signer: s, Lookup: func(string) (string, bool) { return "", false }}
-	run := func(src string) error {
-		es, err := Parse(src)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return r.Run(context.Background(), es[0])
-	}
-
-	err := run("POST " + srv.URL + "/x\nHost: orig.example\n`hello`\nHTTP 200\nX-Opened: yes\n[Asserts]\njsonpath \"$.name\" == \"Dune\"\n")
+	r := &Runner{Client: NewClient(0), Out: &out, Encrypter: e, Signer: s}
+	es, err := Parse("POST " + srv.URL + "/x?a=1\nHost: orig.example\n`hello`\n" +
+		"HTTP 200\nX-Encrypted: yes\n[Asserts]\njsonpath \"$.name\" == \"Dune\"\n")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Run(context.Background(), es[0]); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
-	if sig != "POST orig.example" || host != "signed.example" || body != "uryyb" || s.opened != 1 {
-		t.Errorf("server saw sig %q host %q body %q; opened %d", sig, host, body, s.opened)
-	}
-	if !strings.Contains(out.String(), `"name": "Dune"`) {
-		t.Errorf("output shows the encrypted body:\n%s", out.String())
-	}
 
-	// No state: the response is left alone.
-	if err := run("GET " + srv.URL + "/plain\nHTTP 200\n[Asserts]\njsonpath \"$.anzr\" exists\n"); err != nil || s.opened != 1 {
-		t.Errorf("plain: %v, opened %d", err, s.opened)
+	// The encrypter sees the plain request, Host included.
+	if string(e.saw.Body) != "hello" || e.saw.Header.Get("Host") != "orig.example" {
+		t.Errorf("encrypter saw %+v", e.saw)
 	}
-
-	var e *Error
-	if err := run("GET " + srv.URL + "/fail\n"); !errors.As(err, &e) || e.Code != ExitRuntime || e.Line != 1 || e.Msg != "signer: no key" {
-		t.Errorf("failing signer: %v", err)
+	// The signer sees the encrypted request.
+	if m := s.saw[0]; string(m.Body) != "uryyb" || m.Header.Get("X-Key") != "k" || m.Header.Get("Content-Type") != "text/rot13" {
+		t.Errorf("signer saw %+v", m)
+	}
+	// The server gets both, and the signer's query after the URL's.
+	if body != "uryyb" || got.Header.Get("X-Sig") != "POST uryyb" || got.Host != "signed.example" ||
+		got.URL.RawQuery != "a=1&sig=a%20b" || got.Header.Get("Content-Type") != "text/rot13" {
+		t.Errorf("server saw %v host %q query %q body %q", got.Header, got.Host, got.URL.RawQuery, body)
+	}
+	// Decrypt gets the request as sent; checks see the plain body and the
+	// server's own headers.
+	if e.sent.Header.Get("X-Sig") != "POST uryyb" || !strings.HasSuffix(e.sent.URL, "sig=a%20b") || e.closed != 1 {
+		t.Errorf("decrypt got %+v; closed %d", e.sent, e.closed)
+	}
+	want := "POST " + srv.URL + "/x?a=1&sig=a%20b\n" +
+		"# encrypted by rot13: body, Content-Type, X-Key\n" +
+		"# signed by sig: Host, X-Sig, ?sig\n"
+	if !strings.HasPrefix(out.String(), want) || !strings.Contains(out.String(), "\n# body decrypted by rot13\n{\n  \"name\": \"Dune\"") {
+		t.Errorf("output:\n%s\nwant it to start\n%s", out.String(), want)
 	}
 }
 
-// cookieSigner records the Cookie header it's asked to sign.
-type cookieSigner struct{ saw []string }
-
-func (s *cookieSigner) Sign(_ context.Context, _ int, m Message) (Message, []byte, error) {
-	s.saw = append(s.saw, m.Header.Get("Cookie"))
-	return m, nil, nil
-}
-
-func (s *cookieSigner) Open(context.Context, int, Message, Message, []byte) (Message, error) {
-	panic("not asked for")
+func TestRunSignErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	e := &rot13{failing: "nokey"}
+	r := &Runner{Client: NewClient(0), Out: io.Discard, Encrypter: e, Signer: &headerSigner{}}
+	for path, want := range map[string]string{
+		"/nokey": "encrypt: no key",
+		"/fail":  "signer: no key",
+	} {
+		es, _ := Parse("GET " + srv.URL + path + "\n")
+		var err *Error
+		if !errors.As(r.Run(context.Background(), es[0]), &err) || err.Code != ExitRuntime || err.Line != 1 || err.Msg != want {
+			t.Errorf("%s: got %v, want %s", path, err, want)
+		}
+	}
+	if e.closed != 1 {
+		t.Errorf("closed %d times, want 1 (after the signer failed)", e.closed)
+	}
 }
 
 func TestSignerSeesCookies(t *testing.T) {
@@ -113,14 +145,14 @@ func TestSignerSeesCookies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &cookieSigner{}
+	s := &headerSigner{}
 	r := &Runner{Client: NewClient(0), Out: io.Discard, Signer: s}
 	for _, e := range es {
 		if err := r.Run(context.Background(), e); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(s.saw) != 2 || s.saw[0] != "" || s.saw[1] != "session=abc" {
-		t.Errorf("signer saw cookies %q, want none then session=abc", s.saw)
+	if len(s.saw) != 2 || s.saw[0].Header.Get("Cookie") != "" || s.saw[1].Header.Get("Cookie") != "session=abc" {
+		t.Errorf("signer saw %+v, want no cookie then session=abc", s.saw)
 	}
 }

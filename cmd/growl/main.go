@@ -26,15 +26,17 @@ func main() {
 }
 
 const usage = `usage: growl [-line n | -to n] [-variable name=value]... [-variables-file file]...
-             [-signer cmd] [-stdin] [-i] [-timeout d] file.hurl
+             [-signer cmd] [-encrypt cmd] [-stdin] [-i] [-timeout d] file.hurl
 
 Runs the requests in a Hurl file in order: all of them, only the one at
 -line, or the ones up to and including it with -to. Captures carry over
 to later requests.
 {{name}} is a capture, then -variable, then -variables-file, then
 GROWL_VARIABLE_name, HURL_VARIABLE_name or name from the environment.
--signer runs a command to sign each request (and decrypt its response),
-speaking JSON on stdin and stdout; it defaults to $GROWL_SIGNER.
+-encrypt runs a command to encrypt each request's body (cmd request) and
+decrypt its response's (cmd response); -signer runs one to add headers or
+query parameters, after encryption. Both speak JSON on stdin and stdout and
+default to $GROWL_ENCRYPT and $GROWL_SIGNER.
 Exit codes: 1 usage, 2 parse, 3 runtime, 4 assert.
 
 `
@@ -49,11 +51,14 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fromStdin := fs.Bool("stdin", false, "read the file's text from stdin; the file argument only names it")
 	headers := fs.Bool("i", false, "print response headers")
 	timeout := fs.Duration("timeout", 0, "per-request timeout, such as 30s (default none)")
-	envSigner := ""
-	if v, ok := getenv("GROWL_SIGNER"); ok {
-		envSigner = v
+	fromEnv := func(k string) string {
+		if v, ok := getenv(k); ok {
+			return v
+		}
+		return ""
 	}
-	signerCmd := fs.String("signer", envSigner, "command that signs requests and decrypts responses (default $GROWL_SIGNER)")
+	signerCmd := fs.String("signer", fromEnv("GROWL_SIGNER"), "command that adds headers or query parameters to each request (default $GROWL_SIGNER)")
+	encryptCmd := fs.String("encrypt", fromEnv("GROWL_ENCRYPT"), "command that encrypts request bodies and decrypts response bodies (default $GROWL_ENCRYPT)")
 	var variables, files repeated
 	fs.Var(&variables, "variable", "define a variable, name=value (repeatable)")
 	fs.Var(&files, "variables-file", "read name=value lines from a file (repeatable)")
@@ -140,7 +145,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		},
 	}
 	if *signerCmd != "" {
-		r.Signer = &signer.Command{Cmd: *signerCmd, File: name, Stderr: errOut, OnSecret: r.OnSecret}
+		r.Signer = &signer.Command{Cmd: *signerCmd, File: name, Stderr: errOut}
+	}
+	if *encryptCmd != "" {
+		r.Encrypter = &signer.Command{Cmd: *encryptCmd, File: name, Stderr: errOut}
 	}
 	for i, e := range es {
 		if i > 0 {

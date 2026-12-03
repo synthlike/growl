@@ -1,203 +1,205 @@
-// Package signer runs a command to sign requests and decrypt responses for
-// growl. The command gets one JSON object on stdin and writes one to stdout.
+// Package signer runs the commands behind growl's -signer and -encrypt.
+// Each call writes one JSON object to the command's stdin and reads one from
+// its stdout. A request is
 //
-// Before each request it gets
+//	{"method": "POST", "url": "https://…",
+//	 "headers": [["Content-Type", "application/json"], ["Host", "…"]],
+//	 "body": "<base64>"}
 //
-//	{"phase": "request", "file": "api.hurl", "line": 12,
-//	 "request": {"method": "POST", "url": "https://…",
-//	             "headers": [["Content-Type", "application/json"]],
-//	             "body": "{…}"}}
+// and a response {"status": 200, "headers": [[…]], "body": "<base64>"}.
+// Headers are sorted by name and always include Host; bodies are always
+// base64.
 //
-// and answers with the request to send. Fields it leaves out stay as they
-// were; "headers", when given, replaces them all. Other fields are ignored,
-// so echoing the input with changes works, as in
-// jq '.request.headers += [["X-Signature", "…"]]':
+// The signer gets the request as it will be sent, after encryption, and
+// answers {"headers": [[…]], "query": [[…]]}, both optional.
 //
-//	{"request": {"headers": [["Content-Type", "application/json"],
-//	                         ["X-Signature", "…"]]},
-//	 "state": {…}, "secrets": ["…"]}
+// The encrypter runs as "cmd request" before signing (the word goes after
+// the command, as git passes a file to its editor command), getting the request
+// and answering {"body": "<base64>", "headers": [[…]]}, body required; then
+// as "cmd response", getting {"request": …as sent…, "response": …} and
+// answering {"body": "<base64>"}. Both calls share GROWL_STATE, a private
+// directory removed once the response is handled.
 //
-// With "state" (anything but null), it's called again once the response is
-// in, and answers with the response to print and check:
-//
-//	{"phase": "response", "file": "api.hurl", "line": 12,
-//	 "request": {…as sent…}, "state": {…},
-//	 "response": {"status": 200, "headers": [[…]], "body_base64": "…"}}
-//
-//	{"response": {"headers": [[…]], "body": "{…}"}}
-//
-// A body that isn't UTF-8 travels as "body_base64" instead of "body", either
-// way. "secrets" are values growl hides in its output. A Host header stands
-// for the request's Host. A command that exits non-zero fails the request
-// with what it wrote to stderr; otherwise its stderr is passed on.
+// Headers a command returns are set, replacing any of the same name;
+// Content-Length can't be set. Query parameters are appended. Unknown fields
+// are an error. Every call gets GROWL_FILE and GROWL_LINE; its stderr is
+// passed on, and a non-zero exit fails the request.
 package signer
 
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/http"
+	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/synthlike/growl/internal/hurl"
 )
 
-// Command is a hurl.Signer that runs a shell command for each call.
+// Command is a hurl.Signer and hurl.Encrypter that runs a shell command.
 type Command struct {
-	Cmd      string    // run with sh -c
-	File     string    // the .hurl file's name, passed to the command
-	Stderr   io.Writer // gets the command's stderr when it succeeds
-	OnSecret func(string)
+	Cmd    string    // run with sh -c, with any argument after it
+	File   string    // the .hurl file's name, in GROWL_FILE
+	Stderr io.Writer // gets the command's stderr
 }
 
-var _ hurl.Signer = (*Command)(nil)
+var (
+	_ hurl.Signer    = (*Command)(nil)
+	_ hurl.Encrypter = (*Command)(nil)
+)
 
-// message is a request or response on the wire.
+func (c *Command) Name() string { return c.Cmd }
+
 type message struct {
-	Method     string      `json:"method,omitempty"`
-	URL        string      `json:"url,omitempty"`
-	Status     int         `json:"status,omitempty"`
-	Headers    *[][]string `json:"headers,omitempty"`
-	Body       *string     `json:"body,omitempty"`
-	BodyBase64 *string     `json:"body_base64,omitempty"`
-}
-
-type input struct {
-	Phase    string          `json:"phase"`
-	File     string          `json:"file"`
-	Line     int             `json:"line"`
-	Request  message         `json:"request"`
-	Response *message        `json:"response,omitempty"`
-	State    json.RawMessage `json:"state,omitempty"`
-}
-
-type output struct {
-	Request  *message        `json:"request"`
-	Response *message        `json:"response"`
-	State    json.RawMessage `json:"state"`
-	Secrets  []string        `json:"secrets"`
+	Method  string     `json:"method,omitempty"`
+	URL     string     `json:"url,omitempty"`
+	Status  int        `json:"status,omitempty"`
+	Headers [][]string `json:"headers"`
+	Body    []byte     `json:"body"` // base64, by encoding/json
 }
 
 func toWire(m hurl.Message) message {
-	w := message{Method: m.Method, URL: m.URL, Status: m.Status}
-	hs := [][]string{}
+	w := message{Method: m.Method, URL: m.URL, Status: m.Status, Headers: [][]string{}, Body: m.Body}
 	for _, k := range slices.Sorted(maps.Keys(m.Header)) {
 		for _, v := range m.Header[k] {
-			hs = append(hs, []string{k, v})
+			w.Headers = append(w.Headers, []string{k, v})
 		}
 	}
-	w.Headers = &hs
-	if utf8.Valid(m.Body) {
-		s := string(m.Body)
-		w.Body = &s
-	} else {
-		s := base64.StdEncoding.EncodeToString(m.Body)
-		w.BodyBase64 = &s
+	if w.Body == nil {
+		w.Body = []byte{} // "", not null
 	}
 	return w
 }
 
-// apply returns m with the fields w sets.
-func apply(m hurl.Message, w *message) (hurl.Message, error) {
-	if w == nil {
-		return m, nil
+// headers turns returned [name, value] pairs into headers to set.
+func headers(pairs [][]string) (http.Header, error) {
+	h := http.Header{}
+	for _, p := range pairs {
+		if len(p) != 2 || p[0] == "" {
+			return nil, fmt.Errorf("want each header as [name, value], got %q", p)
+		}
+		h.Add(p[0], p[1])
 	}
-	if w.Method != "" {
-		m.Method = w.Method
+	if _, ok := h["Content-Length"]; ok {
+		return nil, errors.New("Content-Length can't be set")
 	}
-	if w.URL != "" {
-		m.URL = w.URL
+	if len(h["Host"]) > 1 {
+		return nil, errors.New("Host can be set once")
 	}
-	if w.Headers != nil {
-		m.Header = http.Header{}
-		for _, h := range *w.Headers {
-			if len(h) != 2 {
-				return m, fmt.Errorf("want each header as [name, value], got %q", h)
+	return h, nil
+}
+
+func (c *Command) Sign(ctx context.Context, line int, req hurl.Message) (*hurl.Signed, error) {
+	var out struct {
+		Headers [][]string `json:"headers"`
+		Query   [][]string `json:"query"`
+	}
+	if err := c.call(ctx, nil, line, "", toWire(req), &out); err != nil {
+		return nil, err
+	}
+	h, err := headers(out.Headers)
+	if err != nil {
+		return nil, err
+	}
+	s := &hurl.Signed{Header: h}
+	for _, p := range out.Query {
+		if len(p) != 2 || p[0] == "" {
+			return nil, fmt.Errorf("want each query parameter as [name, value], got %q", p)
+		}
+		s.Query = append(s.Query, [2]string{p[0], p[1]})
+	}
+	return s, nil
+}
+
+func (c *Command) Encrypt(ctx context.Context, line int, req hurl.Message) (*hurl.Encrypted, error) {
+	state, err := os.MkdirTemp("", "growl-state-")
+	if err != nil {
+		return nil, err
+	}
+	closeState := func() { os.RemoveAll(state) }
+	var out struct {
+		Body    *[]byte    `json:"body"`
+		Headers [][]string `json:"headers"`
+	}
+	if err := c.call(ctx, []string{"request"}, line, state, toWire(req), &out); err != nil {
+		closeState()
+		return nil, err
+	}
+	h, err := headers(out.Headers)
+	if err == nil && out.Body == nil {
+		err = errors.New(`request: want "body" in the output`)
+	}
+	if err != nil {
+		closeState()
+		return nil, err
+	}
+	return &hurl.Encrypted{
+		Body:   *out.Body,
+		Header: h,
+		Close:  closeState,
+		Decrypt: func(ctx context.Context, req, resp hurl.Message) ([]byte, error) {
+			var out struct {
+				Body *[]byte `json:"body"`
 			}
-			m.Header.Add(h[0], h[1])
-		}
-	}
-	switch {
-	case w.Body != nil && w.BodyBase64 != nil:
-		return m, errors.New("want body or body_base64, not both")
-	case w.Body != nil:
-		m.Body = []byte(*w.Body)
-	case w.BodyBase64 != nil:
-		b, err := base64.StdEncoding.DecodeString(*w.BodyBase64)
-		if err != nil {
-			return m, fmt.Errorf("body_base64: %v", err)
-		}
-		m.Body = b
-	}
-	return m, nil
+			in := struct {
+				Request  message `json:"request"`
+				Response message `json:"response"`
+			}{toWire(req), toWire(resp)}
+			if err := c.call(ctx, []string{"response"}, line, state, in, &out); err != nil {
+				return nil, err
+			}
+			if out.Body == nil {
+				return nil, errors.New(`response: want "body" in the output`)
+			}
+			return *out.Body, nil
+		},
+	}, nil
 }
 
-func (c *Command) Sign(ctx context.Context, line int, req hurl.Message) (hurl.Message, []byte, error) {
-	out, err := c.call(ctx, input{Phase: "request", File: c.File, Line: line, Request: toWire(req)})
-	if err != nil {
-		return req, nil, err
-	}
-	signed, err := apply(req, out.Request)
-	if err != nil {
-		return req, nil, fmt.Errorf("request: %v", err)
-	}
-	var state []byte
-	if len(out.State) > 0 && string(out.State) != "null" {
-		state = out.State
-	}
-	return signed, state, nil
-}
-
-func (c *Command) Open(ctx context.Context, line int, req, resp hurl.Message, state []byte) (hurl.Message, error) {
-	w := toWire(resp)
-	out, err := c.call(ctx, input{Phase: "response", File: c.File, Line: line, Request: toWire(req), Response: &w, State: state})
-	if err != nil {
-		return resp, err
-	}
-	opened, err := apply(resp, out.Response)
-	if err != nil {
-		return resp, fmt.Errorf("response: %v", err)
-	}
-	return opened, nil
-}
-
-func (c *Command) call(ctx context.Context, in input) (*output, error) {
+// call runs the command with args, in as its stdin, and reads its stdout
+// into out, strictly.
+func (c *Command) call(ctx context.Context, args []string, line int, state string, in, out any) error {
 	b, err := json.Marshal(in)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	var stdout, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", c.Cmd)
+	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", c.Cmd + ` "$@"`, "sh"}, args...)...)
+	cmd.Env = append(os.Environ(), "GROWL_FILE="+c.File, "GROWL_LINE="+strconv.Itoa(line))
+	if state != "" {
+		cmd.Env = append(cmd.Env, "GROWL_STATE="+state)
+	}
 	cmd.Stdin = bytes.NewReader(b)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	if err := cmd.Run(); err != nil {
+	err = cmd.Run()
+	phase := strings.Join(args, " ")
+	if phase != "" {
+		phase += ": "
+	}
+	if err != nil {
 		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return nil, fmt.Errorf("%v: %s", err, msg)
+			return fmt.Errorf("%s%v: %s", phase, err, msg)
 		}
-		return nil, err
+		return fmt.Errorf("%s%v", phase, err)
 	}
 	if c.Stderr != nil && stderr.Len() > 0 {
 		c.Stderr.Write(stderr.Bytes())
 	}
-	var out output
-	// Other fields are ignored, so a command can echo its input with changes.
-	if err := json.Unmarshal(stdout.Bytes(), &out); err != nil {
-		return nil, fmt.Errorf("%s phase: reading its output: %v", in.Phase, err)
+	dec := json.NewDecoder(&stdout)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(out); err != nil {
+		return fmt.Errorf("%sreading its output: %v", phase, err)
 	}
-	if c.OnSecret != nil {
-		for _, s := range out.Secrets {
-			if s != "" {
-				c.OnSecret(s)
-			}
-		}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("%sreading its output: more after the JSON object", phase)
 	}
-	return &out, nil
+	return nil
 }

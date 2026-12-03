@@ -11,16 +11,20 @@ import (
 	"github.com/synthlike/growl/internal/hurl"
 )
 
-// script writes a shell script that saves its input per phase to dir and
-// prints out.
-func script(t *testing.T, dir, request, response string) string {
+// script writes a shell script that saves its stdin, arguments and
+// environment to dir/<arg or sign>.* and prints out.
+func script(t *testing.T, dir, out string) string {
 	t.Helper()
-	f := filepath.Join(dir, "sign.sh")
-	src := `in=$(cat)
-case $in in
-*'"phase":"request"'*) printf '%s' "$in" >` + dir + `/request.json; printf '%s' '` + request + `' ;;
-*) printf '%s' "$in" >` + dir + `/response.json; printf '%s' '` + response + `' ;;
-esac
+	f := filepath.Join(dir, "cmd.sh")
+	src := `p=${1:-sign}
+cat >` + dir + `/$p.json
+echo "$GROWL_FILE:$GROWL_LINE" >` + dir + `/$p.env
+if [ -n "${GROWL_STATE:-}" ]; then
+	echo "$p" >>"$GROWL_STATE/log"
+	cp "$GROWL_STATE/log" ` + dir + `/$p.log
+	echo "$GROWL_STATE" >` + dir + `/state
+fi
+printf '%s' '` + out + `'
 echo note >&2
 `
 	if err := os.WriteFile(f, []byte(src), 0o755); err != nil {
@@ -29,70 +33,125 @@ echo note >&2
 	return f
 }
 
-func TestCommand(t *testing.T) {
+func read(t *testing.T, dir, name string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join(dir, name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(b))
+}
+
+var req = hurl.Message{Method: "POST", URL: "http://a/x", Body: []byte("hi\n"),
+	Header: http.Header{"B": {"2"}, "A": {"1", "3"}, "Host": {"a"}}}
+
+func TestSign(t *testing.T) {
 	dir := t.TempDir()
 	var stderr strings.Builder
-	var secrets []string
-	c := &Command{
-		Cmd: script(t, dir,
-			`{"request": {"url": "http://b/y", "headers": [["X-Sig", "s"]], "body_base64": "/w=="}, "state": {"k": "K"}, "secrets": ["K"]}`,
-			`{"phase": "ignored", "response": {"body": "plain"}}`),
-		File: "api.hurl", Stderr: &stderr, OnSecret: func(s string) { secrets = append(secrets, s) },
-	}
-	req := hurl.Message{Method: "POST", URL: "http://a/x", Header: http.Header{"B": {"2"}, "A": {"1", "3"}}, Body: []byte("hi\n")}
-	out, state, err := c.Sign(context.Background(), 7, req)
+	c := &Command{Cmd: script(t, dir, `{"headers": [["x-sig", "s"], ["X-Sig", "t"]], "query": [["sig", "1"]]}`), File: "api.hurl", Stderr: &stderr}
+	s, err := c.Sign(context.Background(), 7, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, _ := os.ReadFile(filepath.Join(dir, "request.json"))
-	want := `{"phase":"request","file":"api.hurl","line":7,"request":{"method":"POST","url":"http://a/x","headers":[["A","1"],["A","3"],["B","2"]],"body":"hi\n"}}`
-	if string(in) != want {
-		t.Errorf("request input:\n%s\nwant\n%s", in, want)
+	want := `{"method":"POST","url":"http://a/x","headers":[["A","1"],["A","3"],["B","2"],["Host","a"]],"body":"aGkK"}`
+	if got := read(t, dir, "sign.json"); got != want {
+		t.Errorf("input:\n%s\nwant\n%s", got, want)
 	}
-	if out.Method != "POST" || out.URL != "http://b/y" || out.Header.Get("X-Sig") != "s" || out.Header.Get("A") != "" ||
-		string(out.Body) != "\xff" || string(state) != `{"k": "K"}` {
-		t.Errorf("signed = %+v, state %s", out, state)
+	if got := read(t, dir, "sign.env"); got != "api.hurl:7" {
+		t.Errorf("env: %s", got)
 	}
-	if strings.Join(secrets, ",") != "K" || stderr.String() != "note\n" {
-		t.Errorf("secrets %q, stderr %q", secrets, stderr.String())
+	if strings.Join(s.Header["X-Sig"], ",") != "s,t" || len(s.Header) != 1 || len(s.Query) != 1 || s.Query[0] != [2]string{"sig", "1"} {
+		t.Errorf("signed = %+v", s)
+	}
+	if stderr.String() != "note\n" {
+		t.Errorf("stderr %q", stderr.String())
 	}
 
+	// Both fields are optional.
+	if s, err := (&Command{Cmd: `cat >/dev/null; echo '{}'`}).Sign(context.Background(), 1, req); err != nil || len(s.Header) != 0 || s.Query != nil {
+		t.Errorf("empty answer: %+v, %v", s, err)
+	}
+}
+
+func TestEncrypt(t *testing.T) {
+	dir := t.TempDir()
+	c := &Command{Cmd: script(t, dir, `{"body": "cmVxdWVzdA==", "headers": [["X-Key", "k"]]}`), File: "api.hurl"}
+	enc, err := c.Encrypt(context.Background(), 3, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(enc.Body) != "request" || enc.Header.Get("X-Key") != "k" {
+		t.Errorf("encrypted = %+v", enc)
+	}
+	if got := read(t, dir, "request.json"); !strings.Contains(got, `"body":"aGkK"`) {
+		t.Errorf("request input: %s", got)
+	}
+
+	c.Cmd = script(t, dir, `{"body": "cGxhaW4="}`)
 	resp := hurl.Message{Status: 200, Header: http.Header{"X-Iv": {"v"}}, Body: []byte{0xff, 0}}
-	opened, err := c.Open(context.Background(), 7, out, resp, state)
+	plain, err := enc.Decrypt(context.Background(), req, resp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	in, _ = os.ReadFile(filepath.Join(dir, "response.json"))
-	for _, s := range []string{`"phase":"response"`, `"state":{"k":"K"}`, `"status":200`, `"body_base64":"/wA="`, `"headers":[["X-Iv","v"]]`, `"body_base64":"/w=="`} {
-		if !strings.Contains(string(in), s) {
-			t.Errorf("response input lacks %s:\n%s", s, in)
+	if string(plain) != "plain" {
+		t.Errorf("decrypted = %q", plain)
+	}
+	got := read(t, dir, "response.json")
+	for _, s := range []string{`"request":{"method":"POST"`, `"response":{"status":200,"headers":[["X-Iv","v"]],"body":"/wA="}`} {
+		if !strings.Contains(got, s) {
+			t.Errorf("response input lacks %s:\n%s", s, got)
 		}
 	}
-	if string(opened.Body) != "plain" || opened.Header.Get("X-Iv") != "v" {
-		t.Errorf("opened = %+v", opened)
+	// Both calls share one state directory, gone once closed.
+	if log := read(t, dir, "response.log"); log != "request\nresponse" {
+		t.Errorf("state log %q", log)
+	}
+	state := read(t, dir, "state")
+	if fi, err := os.Stat(state); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Errorf("state directory %s: %v", state, err)
+	}
+	enc.Close()
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Errorf("state directory left behind: %v", err)
 	}
 }
 
-func TestCommandNoState(t *testing.T) {
-	c := &Command{Cmd: script(t, t.TempDir(), `{"state": null}`, ``)}
-	out, state, err := c.Sign(context.Background(), 1, hurl.Message{Method: "GET", URL: "http://a/", Header: http.Header{"A": {"1"}}})
-	if err != nil || state != nil || out.Header.Get("A") != "1" {
-		t.Errorf("got %+v, %s, %v", out, state, err)
-	}
-}
-
-func TestCommandErrors(t *testing.T) {
+func TestErrors(t *testing.T) {
 	ctx := context.Background()
-	m := hurl.Message{Method: "GET", URL: "http://a/", Header: http.Header{}}
-	for cmd, want := range map[string]string{
-		`echo "no key" >&2; exit 2`:                           "exit status 2: no key",
-		`echo 'not json'`:                                     "request phase: reading its output: ",
-		`echo '{"request": {"headers": [["a"]]}}'`:            `request: want each header as [name, value], got ["a"]`,
-		`echo '{"request": {"body": "", "body_base64": ""}}'`: "request: want body or body_base64, not both",
-	} {
-		_, _, err := (&Command{Cmd: cmd}).Sign(ctx, 1, m)
+	sign := map[string]string{
+		`echo "no key" >&2; exit 2`:                          "exit status 2: no key",
+		`echo 'not json'`:                                    "reading its output: ",
+		`echo '{"headers": [["a"]]}'`:                        `want each header as [name, value], got ["a"]`,
+		`echo '{"header": [["a", "b"]]}'`:                    `reading its output: json: unknown field "header"`,
+		`echo '{"headers": [["Content-Length", "1"]]}'`:      "Content-Length can't be set",
+		`echo '{"headers": [["Host", "a"], ["host", "b"]]}'`: "Host can be set once",
+		`echo '{"query": [["a"]]}'`:                          `want each query parameter as [name, value], got ["a"]`,
+		`echo '{}{}'`:                                        "reading its output: more after the JSON object",
+	}
+	for cmd, want := range sign {
+		_, err := (&Command{Cmd: "cat >/dev/null; " + cmd}).Sign(ctx, 1, req)
 		if err == nil || !strings.HasPrefix(err.Error(), want) {
-			t.Errorf("%s: got %v, want %s", cmd, err, want)
+			t.Errorf("sign %s: got %v, want %s", cmd, err, want)
 		}
+	}
+	encrypt := map[string]string{
+		`echo '{}'`:                 `request: want "body" in the output`,
+		`echo '{"body": "!"}'`:      "request: reading its output: json: cannot unmarshal",
+		`echo "bad $1" >&2; exit 1`: "request: exit status 1: bad request",
+	}
+	for cmd, want := range encrypt {
+		// The phase goes after the command, so : swallows it here.
+		_, err := (&Command{Cmd: "cat >/dev/null; " + cmd + "; :"}).Encrypt(ctx, 1, req)
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("encrypt %s: got %v, want %s", cmd, err, want)
+		}
+	}
+	enc, err := (&Command{Cmd: `cat >/dev/null; [ "$1" = request ] && echo '{"body": ""}' || echo '{}'; :`}).Encrypt(ctx, 1, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer enc.Close()
+	if _, err := enc.Decrypt(ctx, req, hurl.Message{Status: 200}); err == nil || err.Error() != `response: want "body" in the output` {
+		t.Errorf("decrypt without body: %v", err)
 	}
 }
