@@ -28,7 +28,7 @@ const shop = `{"id": 7, "price": 9.50, "name": "Dune", "tags": ["sf", "classic"]
 	"big": 12345678901234567890, "one": 1.0}`
 
 // request is what the server saw.
-type request struct{ Method, Query, ContentType, Auth, Body string }
+type request struct{ Method, Query, ContentType, Auth, Cookie, Body string }
 
 type server struct {
 	*httptest.Server
@@ -49,11 +49,23 @@ func newServer() *server {
 		b, _ := io.ReadAll(r.Body)
 		s.mu.Lock()
 		auth := strings.Join(r.Header.Values("Authorization"), " | ")
-		s.last = request{r.Method, r.URL.RawQuery, r.Header.Get("Content-Type"), auth, string(b)}
+		cookie := strings.Join(r.Header.Values("Cookie"), " | ")
+		s.last = request{r.Method, r.URL.RawQuery, r.Header.Get("Content-Type"), auth, cookie, string(b)}
 		s.mu.Unlock()
 	})
 	mux.HandleFunc("/num", func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, `{"v": `+r.URL.Query().Get("v")+`}`) // any raw JSON value
+	})
+	mux.HandleFunc("/login", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Set-Cookie", "session=abc; Path=/; HttpOnly")
+		w.Header().Add("Set-Cookie", "theme=dark")
+		w.Header().Add("Set-Cookie", "scoped=1; Path=/private")
+		if r.URL.Query().Has("redirect") {
+			http.Redirect(w, r, "/shop", http.StatusFound)
+		}
+	})
+	mux.HandleFunc("/logout", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Set-Cookie", "session=; Path=/; Max-Age=0")
 	})
 	mux.HandleFunc("/redirect", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/shop", http.StatusFound)

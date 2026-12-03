@@ -106,6 +106,9 @@ $ growl -line 10 repo.hurl
 repo.hurl:10: undefined variable owner (captured by the request at line 1; run up to here with -to)
 ```
 
+Cookies work the same way: a request run alone has none from earlier
+responses, so run a login request with `-to`.
+
 | Flag | What it does |
 | --- | --- |
 | `-line n` | Run only the request around line `n` |
@@ -194,6 +197,24 @@ a Content-Type. A request with `[FormParams]` can't also have a body.
 `[BasicAuth]` adds to an `Authorization` header you write, rather than
 replacing it, as in hurl.
 
+Cookies carry over too. Cookies a response sets go with the later requests
+of the same run that match their domain and path, until they expire, so a
+form login works without capturing anything:
+
+```hurl
+POST {{API_URL}}/login
+[FormParams]
+user: {{USER}}
+password: {{PASSWORD}}
+HTTP 302
+
+GET {{API_URL}}/account
+HTTP 200
+```
+
+Each run starts with no cookies, and none are saved afterwards. A
+`Cookie:` header you write is sent alongside them, as in hurl.
+
 ## Signing requests
 
 Many APIs want each request signed (HMAC or RSA over the method, path,
@@ -260,10 +281,11 @@ out unsigned.
 It behaves like hurl in the details too. Redirects aren't followed. JSON bodies
 are sent as `application/json` unless you set a type. A header with several
 values is a list. A captured `"7"` doesn't equal `7`. Numbers compare exactly,
-so `9.50 == 9.5`. In header and parameter values, `#` starts a comment;
+so `9.50 == 9.5`. Cookies are kept between the requests of a run. In header and parameter values, `#` starts a comment;
 write `\#` for a literal one.
 
-**Not supported:** XML, HTML and XPath; cookies; multipart bodies;
+**Not supported:** XML, HTML and XPath; the `[Cookies]` section and
+`cookie` query; multipart bodies;
 `[Options]`; filters other than `count`; JSONPath filters and slices;
 `file,` and `base64,` bodies. growl stops with an error naming the
 unsupported feature and its line. It never quietly skips part of a file.

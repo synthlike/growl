@@ -91,3 +91,36 @@ func TestRunSigner(t *testing.T) {
 		t.Errorf("failing signer: %v", err)
 	}
 }
+
+// cookieSigner records the Cookie header it's asked to sign.
+type cookieSigner struct{ saw []string }
+
+func (s *cookieSigner) Sign(_ context.Context, _ int, m Message) (Message, []byte, error) {
+	s.saw = append(s.saw, m.Header.Get("Cookie"))
+	return m, nil, nil
+}
+
+func (s *cookieSigner) Open(context.Context, int, Message, Message, []byte) (Message, error) {
+	panic("not asked for")
+}
+
+func TestSignerSeesCookies(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "session", Value: "abc"})
+	}))
+	defer srv.Close()
+	es, err := Parse("GET " + srv.URL + "/login\n\nGET " + srv.URL + "/me\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &cookieSigner{}
+	r := &Runner{Client: NewClient(0), Out: io.Discard, Signer: s}
+	for _, e := range es {
+		if err := r.Run(context.Background(), e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(s.saw) != 2 || s.saw[0] != "" || s.saw[1] != "session=abc" {
+		t.Errorf("signer saw cookies %q, want none then session=abc", s.saw)
+	}
+}

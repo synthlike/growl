@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"slices"
 	"strconv"
@@ -20,7 +21,8 @@ import (
 )
 
 // Runner sends entries and checks their responses. Values captured by one
-// entry are available to the entries it runs after it.
+// entry, and cookies its response sets, are available to the entries it
+// runs after it.
 type Runner struct {
 	Client  *http.Client // should not follow redirects, like hurl
 	Lookup  Lookup       // environment variables, after Vars
@@ -42,6 +44,7 @@ type Runner struct {
 	Signer Signer
 
 	captures map[string]any
+	jar      *cookiejar.Jar
 }
 
 // NewClient returns a client that, like hurl by default, doesn't follow
@@ -83,6 +86,7 @@ func (r *Runner) Run(ctx context.Context, e Entry) error {
 	if err != nil {
 		return err
 	}
+	r.addCookies(req)
 	var sent Message
 	var state []byte
 	if r.Signer != nil {
@@ -97,6 +101,7 @@ func (r *Runner) Run(ctx context.Context, e Entry) error {
 		return &Error{Line: e.Line, Msg: err.Error(), Code: ExitRuntime}
 	}
 	defer hr.Body.Close()
+	r.jar.SetCookies(req.URL, hr.Cookies())
 	data, err := io.ReadAll(hr.Body)
 	if err != nil {
 		return &Error{Line: e.Line, Msg: "reading the response: " + err.Error(), Code: ExitRuntime}
@@ -215,6 +220,22 @@ func (r *Runner) request(ctx context.Context, e Entry) (*http.Request, error) {
 		}
 	}
 	return req, nil
+}
+
+// addCookies puts the cookies earlier responses set for req's URL in a
+// Cookie header of their own, before any the file gives: as hurl sends them.
+// They're added here rather than by the client so a Signer sees them.
+func (r *Runner) addCookies(req *http.Request) {
+	if r.jar == nil {
+		r.jar, _ = cookiejar.New(nil)
+	}
+	var cs []string
+	for _, c := range r.jar.Cookies(req.URL) {
+		cs = append(cs, c.String())
+	}
+	if len(cs) > 0 {
+		req.Header["Cookie"] = append([]string{strings.Join(cs, "; ")}, req.Header["Cookie"]...)
+	}
 }
 
 // expandPair fills the templates in a pair's name and value.
