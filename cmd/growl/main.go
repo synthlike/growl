@@ -117,14 +117,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	switch {
 	case *line > 0:
 		k := hurl.Pick(es, *line)
-		capturedAt = map[string]int{}
-		for _, e := range es[:k] {
-			if e.Response != nil {
-				for _, c := range e.Response.Captures {
-					capturedAt[c.Name] = e.Line
-				}
-			}
-		}
+		capturedAt = hurl.CapturedAt(es[:k])
 		es = es[k : k+1]
 	case *to > 0:
 		es = es[:hurl.Pick(es, *to)+1]

@@ -353,7 +353,7 @@ func test(pred string, got, want any) bool {
 		return !equal(got, want)
 	case ">", ">=", "<", "<=":
 		c, ok := compare(got, want)
-		return ok && map[string]bool{">": c > 0, ">=": c >= 0, "<": c < 0, "<=": c <= 0}[pred]
+		return ok && (pred == ">" && c > 0 || pred == ">=" && c >= 0 || pred == "<" && c < 0 || pred == "<=" && c <= 0)
 	case "contains", "includes": // hurl deprecates includes for contains
 		if l, ok := got.([]any); ok {
 			return slices.ContainsFunc(l, func(x any) bool { return equal(x, want) })
@@ -364,12 +364,11 @@ func test(pred string, got, want any) bool {
 	case "startsWith", "endsWith":
 		g, ok1 := got.(string)
 		w, ok2 := want.(string)
-		if !ok1 || !ok2 {
-			return false
+		has := strings.HasSuffix
+		if pred == "startsWith" {
+			has = strings.HasPrefix
 		}
-		return map[string]func(string, string) bool{
-			"startsWith": strings.HasPrefix, "endsWith": strings.HasSuffix,
-		}[pred](g, w)
+		return ok1 && ok2 && has(g, w)
 	case "matches":
 		g, ok := got.(string)
 		return ok && want.(*regexp.Regexp).MatchString(g)

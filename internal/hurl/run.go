@@ -157,23 +157,15 @@ func (r *Runner) request(ctx context.Context, e Entry) (*http.Request, error) {
 		if err != nil {
 			return nil, &Error{Line: e.Line, Msg: err.Error(), Code: ExitRuntime}
 		}
-		// Append to the URL's own query, in order, with spaces as %20: as hurl does.
-		q := []string{}
+		// Appended to the URL's own query, as hurl does.
+		q, err := r.encode(e.Query)
+		if err != nil {
+			return nil, err
+		}
 		if pu.RawQuery != "" {
-			q = append(q, pu.RawQuery)
+			q = pu.RawQuery + "&" + q
 		}
-		for _, p := range e.Query {
-			k, err := expand(p.Name, p.Line, r)
-			if err != nil {
-				return nil, err
-			}
-			v, err := expand(p.Value, p.Line, r)
-			if err != nil {
-				return nil, err
-			}
-			q = append(q, queryEscape(k)+"="+queryEscape(v))
-		}
-		pu.RawQuery = strings.Join(q, "&")
+		pu.RawQuery = q
 		u = pu.String()
 	}
 	var body io.Reader
@@ -185,20 +177,11 @@ func (r *Runner) request(ctx context.Context, e Entry) (*http.Request, error) {
 		body = strings.NewReader(text)
 	}
 	if len(e.Form) > 0 {
-		// In order, with spaces as %20: as hurl does.
-		kv := make([]string, len(e.Form))
-		for i, p := range e.Form {
-			k, err := expand(p.Name, p.Line, r)
-			if err != nil {
-				return nil, err
-			}
-			v, err := expand(p.Value, p.Line, r)
-			if err != nil {
-				return nil, err
-			}
-			kv[i] = queryEscape(k) + "=" + queryEscape(v)
+		form, err := r.encode(e.Form)
+		if err != nil {
+			return nil, err
 		}
-		body = strings.NewReader(strings.Join(kv, "&"))
+		body = strings.NewReader(form)
 	}
 	req, err := http.NewRequestWithContext(ctx, e.Method, u, body)
 	if err != nil {
@@ -216,11 +199,7 @@ func (r *Runner) request(ctx context.Context, e Entry) (*http.Request, error) {
 		req.Header.Add(h.Name, v)
 	}
 	if e.Auth != nil {
-		user, err := expand(e.Auth.Name, e.Auth.Line, r)
-		if err != nil {
-			return nil, err
-		}
-		pass, err := expand(e.Auth.Value, e.Auth.Line, r)
+		user, pass, err := r.expandPair(*e.Auth)
 		if err != nil {
 			return nil, err
 		}
@@ -236,6 +215,29 @@ func (r *Runner) request(ctx context.Context, e Entry) (*http.Request, error) {
 		}
 	}
 	return req, nil
+}
+
+// expandPair fills the templates in a pair's name and value.
+func (r *Runner) expandPair(p Pair) (name, value string, err error) {
+	if name, err = expand(p.Name, p.Line, r); err != nil {
+		return "", "", err
+	}
+	value, err = expand(p.Value, p.Line, r)
+	return name, value, err
+}
+
+// encode expands pairs and joins them as k=v&k=v, in order, with spaces as
+// %20: as hurl sends queries and forms.
+func (r *Runner) encode(ps []Pair) (string, error) {
+	kv := make([]string, len(ps))
+	for i, p := range ps {
+		k, v, err := r.expandPair(p)
+		if err != nil {
+			return "", err
+		}
+		kv[i] = queryEscape(k) + "=" + queryEscape(v)
+	}
+	return strings.Join(kv, "&"), nil
 }
 
 // printBody writes JSON indented, text as is and binary as a size.
