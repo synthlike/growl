@@ -15,14 +15,14 @@ func TestParseCapture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Name != "order-id" || c.Kind != "jsonpath" || c.Arg != "$.items" || !c.Count || !c.Redact {
+	if c.Name != "order-id" || c.Kind != "jsonpath" || c.Arg != "$.items" || len(c.Filters) != 1 || c.Filters[0].Kind != "count" || !c.Redact {
 		t.Errorf("got %+v", c)
 	}
 	for text, want := range map[string]string{
 		`id jsonpath "$.id"`:       `want a capture like id: jsonpath "$.id"`,
 		`id:`:                      `want a query like jsonpath "$.id", got ""`,
 		`id: xpath "//a"`:          "query xpath is not supported",
-		`id: jsonpath "$.a" nth 0`: "nth is not supported (count is the only filter)",
+		`id: jsonpath "$.a" nth 0`: "nth is not supported (the filters are count and regex)",
 		`id: status redact extra`:  `unexpected "extra"`,
 		`id: jsonpath "$.a[0:1]"`:  `JSONPath "$.a[0:1]": slices like [0:2] are not supported`,
 		`1id: status`:              `want a capture like id: jsonpath "$.id"`,

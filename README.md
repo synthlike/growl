@@ -215,6 +215,25 @@ HTTP 200
 Each run starts with no cookies, and none are saved afterwards. A
 `Cookie:` header you write is sent alongside them, as in hurl.
 
+When an ID comes back in a header rather than the body, `regex` picks it
+out. It takes the first group in parentheses, as a string:
+
+```hurl
+POST {{API_URL}}/orders
+{"sku": "demo-widget"}
+HTTP 201
+[Captures]
+order: header "Location" regex "/orders/(\\d+)"
+
+GET {{API_URL}}/orders/{{order}}
+HTTP 200
+```
+
+The pattern is a `"string"`, where `\\` stands for one backslash, or a
+`/regex/`, where it doesn't: `regex /\/orders\/(\d+)/`. On its own,
+`regex` reads the body. Without a match, or without a group, it selects
+nothing.
+
 ## Signing requests
 
 Many APIs want each request signed (HMAC or RSA over the method, path,
@@ -272,10 +291,10 @@ out unsigned.
 | --- | --- |
 | Requests | any method, headers, `[Query]`, `[FormParams]`, `[BasicAuth]`, JSON bodies, ```` ``` ```` and ```` ```json ```` blocks, `` `oneline` `` bodies |
 | Responses | `HTTP 200`, `HTTP/2 200`, `HTTP *`, expected header lines under it |
-| Queries | `status`, `header "Name"`, `jsonpath "$..."`, `body`, `duration` (ms), and the `count` filter |
+| Queries | `status`, `header "Name"`, `jsonpath "$..."`, `body`, `regex`, `duration` (ms), then the `count` and `regex` filters |
 | Checks | `==` `!=` `>` `>=` `<` `<=` `startsWith` `endsWith` `contains` `matches` `exists` `isEmpty`, the type checks (`isString`, `isInteger`, `isIsoDate`, `isUuid`, …), and `not` before any of them |
 | Values | `"strings"`, numbers, `true`, `false`, `null`, `/regex/`, `{{variables}}` |
-| Captures | `name: query`, with `count` and `redact` |
+| Captures | `name: query`, with filters and `redact` |
 | JSONPath | `$.a.b`, `$['a']`, `[0]`, `[-1]`, `[*]`, `.*`, `..name` |
 
 It behaves like hurl in the details too. Redirects aren't followed. JSON bodies
@@ -286,7 +305,7 @@ write `\#` for a literal one.
 
 **Not supported:** XML, HTML and XPath; the `[Cookies]` section and
 `cookie` query; multipart bodies;
-`[Options]`; filters other than `count`; JSONPath filters and slices;
+`[Options]`; filters other than `count` and `regex`; JSONPath filters and slices;
 `file,` and `base64,` bodies. growl stops with an error naming the
 unsupported feature and its line. It never quietly skips part of a file.
 

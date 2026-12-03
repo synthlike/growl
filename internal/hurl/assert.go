@@ -12,14 +12,29 @@ import (
 	"time"
 )
 
-// Query is what an assert or capture reads from a response:
+// Query is what an assert or capture reads from a response, then the
+// filters it goes through:
 //
-//	status | duration | body | header "Name" | jsonpath "$.path", then [count]
+//	status | duration | body | header "Name" | jsonpath "$.path" | regex pattern
+//	then any of: count | regex pattern
 type Query struct {
-	Kind  string // status, header, jsonpath, body or duration
-	Arg   string // header name or JSONPath
-	Path  *jsonPath
-	Count bool // the count filter
+	Kind    string // status, header, jsonpath, body, duration or regex
+	Arg     string // header name or JSONPath
+	Path    *jsonPath
+	Filters []Filter // the regex query starts with its own regex filter
+}
+
+// Filter turns a query's value into another.
+type Filter struct {
+	Kind    string   // count or regex
+	Pattern *Pattern // for regex
+}
+
+// Pattern is a regex as written: a /literal/, compiled when it's parsed,
+// or a "string", which may hold templates and is compiled when it's used.
+type Pattern struct {
+	Re   *regexp.Regexp // a /literal/
+	Text string         // a "string"
 }
 
 // Assert is one line of an [Asserts] section:
@@ -64,7 +79,7 @@ var (
 		"==": true, "!=": true, ">": true, ">=": true, "<": true, "<=": true,
 		"startsWith": true, "endsWith": true, "contains": true, "includes": true, "matches": true,
 	}
-	otherQueries = []string{"version", "cookie", "bytes", "rawbytes", "xpath", "regex", "sha256",
+	otherQueries = []string{"version", "cookie", "bytes", "rawbytes", "xpath", "sha256",
 		"md5", "url", "redirects", "ip", "variable", "certificate"}
 	numberRe = regexp.MustCompile(`^-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
 	uuidRe   = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -135,8 +150,29 @@ func (l *lexer) delimited(q byte) (string, error) {
 	return "", fmt.Errorf("unterminated %c", q)
 }
 
-// parseQuery reads a query and its optional count filter. example names
-// the line's kind for the error on an empty line.
+// pattern reads a "string" or /regex/ pattern.
+func (l *lexer) pattern() (*Pattern, error) {
+	l.space()
+	if l.i < len(l.s) && l.s[l.i] == '/' {
+		s, err := l.delimited('/')
+		if err != nil {
+			return nil, err
+		}
+		re, err := regexp.Compile(s)
+		if err != nil {
+			return nil, fmt.Errorf("bad regex: %v", err)
+		}
+		return &Pattern{Re: re}, nil
+	}
+	if l.i >= len(l.s) || l.s[l.i] != '"' {
+		return nil, fmt.Errorf(`want a "string" or /regex/`)
+	}
+	s, err := l.delimited('"')
+	return &Pattern{Text: s}, err
+}
+
+// parseQuery reads a query and its filters. example names the line's kind
+// for the error on an empty line.
 func parseQuery(l *lexer, line int, example string) (Query, error) {
 	var q Query
 	q.Kind = l.word()
@@ -155,6 +191,12 @@ func parseQuery(l *lexer, line int, example string) (Query, error) {
 			}
 			q.Path = p
 		}
+	case "regex": // the body through a regex filter
+		pat, err := l.pattern()
+		if err != nil {
+			return q, parseErr(line, "regex: %v", err)
+		}
+		q.Filters = append(q.Filters, Filter{Kind: "regex", Pattern: pat})
 	case "":
 		return q, parseErr(line, "want %s, got %q", example, l.s)
 	default:
@@ -163,13 +205,54 @@ func parseQuery(l *lexer, line int, example string) (Query, error) {
 		}
 		return q, parseErr(line, "unknown query %q", q.Kind)
 	}
-	save := l.i
-	if l.word() == "count" {
-		q.Count = true
-	} else {
-		l.i = save
+	for {
+		save := l.i
+		switch l.word() {
+		case "count":
+			q.Filters = append(q.Filters, Filter{Kind: "count"})
+		case "regex":
+			pat, err := l.pattern()
+			if err != nil {
+				return q, parseErr(line, "regex: %v", err)
+			}
+			q.Filters = append(q.Filters, Filter{Kind: "regex", Pattern: pat})
+		default:
+			l.i = save
+			return q, nil
+		}
 	}
-	return q, nil
+}
+
+// apply runs the filter on v, for the assert or capture at line: it
+// returns the new value, a reason it can't, or a template error.
+func (f Filter) apply(v any, line int, sc scope) (any, string, error) {
+	if f.Kind == "count" {
+		l, ok := v.([]any)
+		if !ok {
+			return nil, "count needs a list, got " + show(v), nil
+		}
+		return json.Number(strconv.Itoa(len(l))), "", nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return nil, "regex needs a string, got " + show(v), nil
+	}
+	re := f.Pattern.Re
+	if re == nil {
+		text, err := expand(f.Pattern.Text, line, sc)
+		if err != nil {
+			return nil, "", err
+		}
+		if re, err = regexp.Compile(text); err != nil {
+			return nil, "bad regex: " + err.Error(), nil
+		}
+	}
+	// The first group, as in hurl: none without a match, or without a
+	// group that took part in it.
+	if m := re.FindStringSubmatchIndex(s); len(m) >= 4 && m[2] >= 0 {
+		return s[m[2]:m[3]], "", nil
+	}
+	return none{}, "", nil
 }
 
 func parseAssert(text string, line int) (Assert, error) {
@@ -209,7 +292,7 @@ func parseAssert(text string, line int) (Assert, error) {
 	case w == "":
 		return fail("want a predicate such as == or exists after %s", a.Kind)
 	default:
-		return fail("%s is not supported (want a predicate such as == or exists; count is the only filter)", w)
+		return fail("%s is not supported (want a predicate such as == or exists; the filters are count and regex)", w)
 	}
 	if !l.end() {
 		return fail("unexpected %q", l.s[l.i:])
@@ -235,7 +318,7 @@ func parseCapture(text string, line int) (Capture, error) {
 	if w := l.word(); w == "redact" {
 		c.Redact = true
 	} else if w != "" {
-		return c, parseErr(line, "%s is not supported (count is the only filter)", w)
+		return c, parseErr(line, "%s is not supported (the filters are count and regex)", w)
 	}
 	if !l.end() {
 		return c, parseErr(line, "unexpected %q", l.s[l.i:])
@@ -293,7 +376,8 @@ func (a *Assert) want(sc scope) (any, error) {
 		if a.Pred == "matches" {
 			re, err := regexp.Compile(s)
 			if err != nil {
-				return nil, &Error{Line: a.Line, Msg: "bad regex: " + err.Error(), Code: ExitRuntime}
+				// An assert failure, as in hurl.
+				return nil, &Error{Line: a.Line, Msg: "bad regex: " + err.Error(), Code: ExitAssert}
 			}
 			return re, nil
 		}
