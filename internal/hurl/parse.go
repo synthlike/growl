@@ -1,8 +1,8 @@
 // Package hurl parses and runs a small subset of the Hurl file format
 // (https://hurl.dev): requests with headers, [Query], [FormParams],
-// [BasicAuth] and JSON or text bodies, and the HTTP status line with implicit header asserts, [Captures] and
-// [Asserts]. Anything else in the
-// format is rejected with an error naming it, never ignored.
+// [BasicAuth] and JSON or text bodies, then the HTTP line with implicit
+// header asserts, [Captures] and [Asserts]. Anything else in the format is
+// rejected with an error naming it, never ignored.
 package hurl
 
 import (
@@ -80,12 +80,14 @@ var (
 	sectionRe = regexp.MustCompile(`^\[([A-Za-z]+)\]\s*(?:#.*)?$`)
 )
 
-// sections are Hurl's section names; true marks the ones growl supports.
-var sections = map[string]bool{
-	"Query": true, "QueryStringParams": true,
-	"Form": true, "FormParams": true, "Multipart": false, "MultipartFormData": false,
-	"Cookies": false, "Options": false, "BasicAuth": true,
-	"Asserts": false, "Captures": false,
+// requestSections are Hurl's request sections, mapped to the name growl
+// handles them by; "" marks the ones it doesn't support. [Asserts] and
+// [Captures] are response sections.
+var requestSections = map[string]string{
+	"Query": "Query", "QueryStringParams": "Query",
+	"FormParams": "FormParams", "Form": "FormParams",
+	"BasicAuth": "BasicAuth",
+	"Multipart": "", "MultipartFormData": "", "Cookies": "", "Options": "",
 }
 
 type parser struct {
@@ -122,6 +124,20 @@ func Pick(es []Entry, line int) int {
 	return k
 }
 
+// CapturedAt maps each name the entries capture to the line of the last
+// entry that captures it.
+func CapturedAt(es []Entry) map[string]int {
+	at := map[string]int{}
+	for _, e := range es {
+		if e.Response != nil {
+			for _, c := range e.Response.Captures {
+				at[c.Name] = e.Line
+			}
+		}
+	}
+	return at
+}
+
 func (p *parser) done() bool  { return p.i >= len(p.lines) }
 func (p *parser) cur() string { return strings.TrimSpace(p.lines[p.i]) }
 func (p *parser) num() int    { return p.i + 1 }
@@ -142,8 +158,8 @@ func (p *parser) section() (string, bool) {
 	if m == nil {
 		return "", false
 	}
-	_, ok := sections[m[1]]
-	return m[1], ok
+	_, ok := requestSections[m[1]]
+	return m[1], ok || m[1] == "Asserts" || m[1] == "Captures"
 }
 
 func (p *parser) entry() (Entry, error) {
@@ -166,17 +182,14 @@ func (p *parser) entry() (Entry, error) {
 		if !ok {
 			break
 		}
+		kind, ok := requestSections[name]
 		switch {
-		case name == "Asserts" || name == "Captures":
+		case !ok:
 			return e, parseErr(p.num(), "[%s] goes after the HTTP line", name)
-		case !sections[name]:
+		case kind == "":
 			return e, parseErr(p.num(), "[%s] is not supported", name)
 		}
 		// Each section once per request, as in hurl; aliases count as one.
-		kind := map[string]string{"QueryStringParams": "Query", "Form": "FormParams"}[name]
-		if kind == "" {
-			kind = name
-		}
 		if seen[kind] {
 			return e, parseErr(p.num(), "[%s] appears twice in this request", name)
 		}
@@ -218,7 +231,7 @@ func (p *parser) entry() (Entry, error) {
 		if m := statusRe.FindStringSubmatch(p.cur()); m != nil {
 			r := &Response{Line: p.num(), Version: m[1]}
 			if m[2] != "*" {
-				fmt.Sscan(m[2], &r.Status)
+				r.Status, _ = strconv.Atoi(m[2])
 			}
 			p.i++
 			if r.Headers, err = p.headers(); err != nil {
@@ -266,9 +279,9 @@ func (p *parser) params() ([]Pair, error) {
 	for p.skip(); !p.done(); p.skip() {
 		l := p.cur()
 		pr, err := param(l, p.num())
-		if strings.HasPrefix(l, "{{") && err == nil {
-			// {{name}}: value is a param, not a JSON body.
-		} else if _, ok := p.section(); ok || methodRe.MatchString(l) || statusRe.MatchString(l) || p.bodyStart() {
+		// {{name}}: value is a param, not a JSON body.
+		isParam := strings.HasPrefix(l, "{{") && err == nil
+		if _, ok := p.section(); !isParam && (ok || methodRe.MatchString(l) || statusRe.MatchString(l) || p.bodyStart()) {
 			break
 		}
 		if err != nil {
