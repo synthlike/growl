@@ -292,15 +292,16 @@ type response struct {
 	decoded bool
 }
 
-// query returns what q selects, none{} for nothing, or a reason it can't.
-func (x *response) query(q Query) (any, string) {
-	var got any = none{}
+// query returns what q selects, none{} for nothing, or a reason it can't,
+// for the assert or capture at line. err is a template error in a filter.
+func (x *response) query(q Query, line int, sc scope) (got any, why string, err error) {
+	got = none{}
 	switch q.Kind {
 	case "status":
 		got = json.Number(strconv.Itoa(x.StatusCode))
 	case "duration":
 		got = json.Number(strconv.FormatInt(x.dur.Milliseconds(), 10))
-	case "body":
+	case "body", "regex":
 		got = string(x.data)
 	case "header": // several values make a list, as in hurl
 		switch vs := x.Header.Values(q.Arg); len(vs) {
@@ -320,7 +321,7 @@ func (x *response) query(q Query) (any, string) {
 			x.decoded = true
 		}
 		if x.docErr != nil {
-			return nil, "the body is not JSON: " + x.docErr.Error()
+			return nil, "the body is not JSON: " + x.docErr.Error(), nil
 		}
 		// Selecting nothing is none, even for a wildcard, as in hurl.
 		switch nodes := q.Path.eval(x.doc); {
@@ -331,21 +332,22 @@ func (x *response) query(q Query) (any, string) {
 			got = nodes
 		}
 	}
-	if q.Count {
-		l, ok := got.([]any)
-		if !ok {
-			return nil, "count needs a list, got " + show(got)
+	for _, f := range q.Filters {
+		if got, why, err = f.apply(got, line, sc); why != "" || err != nil {
+			return nil, why, err
 		}
-		got = json.Number(strconv.Itoa(len(l)))
 	}
-	return got, ""
+	return got, "", nil
 }
 
 // capture evaluates an entry's captures against its response.
 func (r *Runner) capture(cs []Capture, resp *response) (map[string]any, error) {
 	out := map[string]any{}
 	for _, c := range cs {
-		v, why := resp.query(c.Query)
+		v, why, err := resp.query(c.Query, c.Line, r)
+		if err != nil {
+			return nil, err
+		}
 		if why == "" {
 			if _, ok := v.(none); ok {
 				why = "selects nothing"
@@ -411,7 +413,10 @@ func (r *Runner) asserts(as []Assert, resp *response) error {
 				return err
 			}
 		}
-		got, why := resp.query(a.Query)
+		got, why, err := resp.query(a.Query, a.Line, r)
+		if err != nil {
+			return err
+		}
 		switch {
 		case why != "":
 			errs = append(errs, &Error{Line: a.Line, Msg: a.Text + ": " + why, Code: ExitAssert})

@@ -83,3 +83,41 @@ jsonpath "$.owner" not exists
 jsonpath "$.ok" == "true"
 jsonpath "$.price" != 9.5
 status != 404
+# regex: the first group as a string; none without a match, a group, or a
+# group that took part; an error on anything but a string.
+regex "\"name\": \"(\\w+)\"" == "Dune"
+regex /"name": "(\w+)"/ == "Dune"
+regex /"id": (\d+)/ == "{{id}}"
+regex /"name": "\w+"/ exists
+regex /"name": "\w+"/ not exists
+regex /nomatch(\d)/ exists
+regex /nomatch(\d)/ not exists
+regex /nomatch(\d)/ == "x"
+body regex /"id": (\d+)/ == "7"
+body regex /"id": (\d+)/ == 7
+header "Content-Type" regex "application/(\\w+)" == "json"
+header "Set-Thing" regex "(\\w)=" exists
+header "Set-Thing" regex "(\\w)=" not exists
+jsonpath "$.name" regex /D(.)ne/ == "u"
+jsonpath "$.name" regex /(D)(u)/ == "D"
+jsonpath "$.name" regex /(D)/ isString
+jsonpath "$.name" regex /(D)/ not == "D"
+jsonpath "$.name" regex /(D)/ != "x"
+jsonpath "$.name" regex /()D/ == ""
+jsonpath "$.name" regex /(x)?Dune/ exists
+jsonpath "$.name" regex /(x)?Dune/ not exists
+jsonpath "$.name" regex /(\/)?D/ not exists
+jsonpath "$.name" regex /(?P<n>D)/ == "D"
+jsonpath "$.name" regex /(?i)(dune)/ == "Dune"
+jsonpath "$.name" regex "({{name}})" == "Dune"
+jsonpath "$.id" regex /(\d)/ exists
+jsonpath "$.id" regex /(\d)/ not exists
+jsonpath "$.tags" regex /(s)f/ exists
+jsonpath "$.missing" regex /(\w+)/ exists
+jsonpath "$.missing" regex /(\w+)/ not exists
+jsonpath "$.name" regex /(\w+)/ count == 1
+jsonpath "$.tags" count regex /(\d)/ == "2"
+jsonpath "$.name" regex /(/ == "x"
+jsonpath "$.name" regex "(" == "x"
+jsonpath "$.name" regex "(" not exists
+jsonpath "$.name" matches "("
