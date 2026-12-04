@@ -193,9 +193,11 @@ func (r *Runner) request(ctx context.Context, e Entry) (*http.Request, error) {
 	}
 	var body io.Reader
 	if e.Body != nil {
-		text, err := expand(e.Body.Text, e.Body.Line, r)
-		if err != nil {
-			return nil, err
+		text := e.Body.Text
+		if !e.Body.XML { // hurl sends XML as written, {{templates}} included
+			if text, err = expand(text, e.Body.Line, r); err != nil {
+				return nil, err
+			}
 		}
 		body = strings.NewReader(text)
 	}
@@ -233,6 +235,8 @@ func (r *Runner) request(ctx context.Context, e Entry) (*http.Request, error) {
 		switch {
 		case e.Body != nil && e.Body.JSON:
 			req.Header.Set("Content-Type", "application/json")
+		case e.Body != nil && e.Body.XML:
+			req.Header.Set("Content-Type", "application/xml")
 		case len(e.Form) > 0:
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		}

@@ -70,7 +70,14 @@ func TestParseErrors(t *testing.T) {
 		{"GET http://x\nHTTP 200\n[Query]", "3: [Query] belongs to the request, before the HTTP line"},
 		{"GET http://x\n[Captures]", "2: [Captures] goes after the HTTP line"},
 		{"POST http://x\n{\n\"a\": 1", "2: unterminated JSON body"},
-		{"POST http://x\n<a/>", "2: XML bodies are not supported"},
+		{"POST http://x\n<a>\nHTTP 200", "2: unterminated XML body"},
+		{"POST http://x\n<a>\n</b>", "3: XML body: element <a> closed by </b>"},
+		{"POST http://x\n<a/> x", `2: unexpected "x" after the XML body`},
+		{"POST http://x\n<a x='1' x='2'/>", "2: XML body: attribute x given twice"},
+		{"POST http://x\n<!-- c -->\n<?xml version=\"1.0\"?><a/>", "3: XML body: the XML declaration must come first"},
+		{"POST http://x\n<?xml version=\"1.0\"?>\nHTTP 200", "3: XML body: text before the root element"},
+		{"POST http://x\n<?xml version=\"1.0\" encoding=\"KOI8-R\"?><a/>", `2: XML encoding "KOI8-R" is not supported; use UTF-8`},
+		{"POST http://x\n<!-- c -->", "2: XML body has no root element"},
 		{"POST http://x\nfile,data.bin;", "2: file bodies are not supported"},
 		{"GET http://x\nHTTP 200\n{}", "3: response body asserts are not supported yet"},
 		{"GET http://x\nHTTP 200\nnot a header", `3: unexpected "not a header" (want a header, section, body, HTTP line or the next request)`},
@@ -132,5 +139,23 @@ func TestParseLineComments(t *testing.T) {
 	e := es[0]
 	if e.URL != "https://x/a" || e.Response == nil || e.Response.Status != 201 || len(e.Response.Asserts) != 1 {
 		t.Errorf("entry = %+v, response = %+v", e, e.Response)
+	}
+}
+
+func TestParseXML(t *testing.T) {
+	src := "POST http://x\n  <?xml version=\"1.0\"?>\n<a x=\"{{v}}\">\n# text, not a comment\n<![CDATA[ </a> ]]></a>  # c\nHTTP 200\n\nPOST http://y\n<b/>\n"
+	es, err := Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "<?xml version=\"1.0\"?>\n<a x=\"{{v}}\">\n# text, not a comment\n<![CDATA[ </a> ]]></a>"
+	if b := es[0].Body; len(es) != 2 || b == nil || !b.XML || b.JSON || b.Line != 2 || b.Text != want {
+		t.Errorf("body = %+v", es[0].Body)
+	}
+	if r := es[0].Response; r == nil || r.Line != 6 {
+		t.Errorf("response = %+v", r)
+	}
+	if b := es[1].Body; b == nil || b.Text != "<b/>" {
+		t.Errorf("second body = %+v", b)
 	}
 }

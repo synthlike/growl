@@ -3,6 +3,12 @@
 Interface changes come with migration notes. The hook protocol's version is
 in `$GROWL_PROTOCOL` from v0.5.0 on.
 
+## Unreleased
+
+- XML request bodies, sent as written as `application/xml`, as hurl sends
+  them. They must be well formed; `{{templates}}` in them aren't filled in,
+  as in hurl.
+
 ## v0.5.0
 
 The hook commands (`-signer`, `-encrypt`) get back what v0.4.0 took away,

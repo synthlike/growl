@@ -353,7 +353,7 @@ under hurl they go out unsigned and unencrypted.
 
 | Area | Supported |
 | --- | --- |
-| Requests | any method, headers, `[Query]`, `[FormParams]`, `[BasicAuth]`, JSON bodies, ```` ``` ```` and ```` ```json ```` blocks, `` `oneline` `` bodies |
+| Requests | any method, headers, `[Query]`, `[FormParams]`, `[BasicAuth]`, JSON and XML bodies, ```` ``` ```` and ```` ```json ```` blocks, `` `oneline` `` bodies |
 | Responses | `HTTP 200`, `HTTP/2 200`, `HTTP *`, expected header lines under it |
 | Queries | `status`, `header "Name"`, `jsonpath "$..."`, `body`, `regex`, `duration` (ms), then the `count` and `regex` filters |
 | Checks | `==` `!=` `>` `>=` `<` `<=` `startsWith` `endsWith` `contains` `matches` `exists` `isEmpty`, the type checks (`isString`, `isInteger`, `isIsoDate`, `isUuid`, …), and `not` before any of them |
@@ -362,12 +362,14 @@ under hurl they go out unsigned and unencrypted.
 | JSONPath | `$.a.b`, `$['a']`, `[0]`, `[-1]`, `[*]`, `.*`, `..name` |
 
 It behaves like hurl in the details too. Redirects aren't followed. JSON bodies
-are sent as `application/json` unless you set a type. A header with several
+are sent as `application/json` unless you set a type. XML bodies go as
+`application/xml`, exactly as written: they must be well formed, and
+`{{templates}}` in them aren't filled in. A header with several
 values is a list. A captured `"7"` doesn't equal `7`. Numbers compare exactly,
 so `9.50 == 9.5`. Cookies are kept between the requests of a run. In header and parameter values, `#` starts a comment;
 write `\#` for a literal one.
 
-**Not supported:** XML, HTML and XPath; the `[Cookies]` section and
+**Not supported:** XPath and HTML; the `[Cookies]` section and
 `cookie` query; multipart bodies;
 `[Options]`; filters other than `count` and `regex`; JSONPath filters and slices;
 `file,` and `base64,` bodies. growl stops with an error naming the

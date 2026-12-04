@@ -1,12 +1,16 @@
 // Package hurl parses and runs a small subset of the Hurl file format
 // (https://hurl.dev): requests with headers, [Query], [FormParams],
-// [BasicAuth] and JSON or text bodies, then the HTTP line with implicit
+// [BasicAuth] and JSON, XML or text bodies, then the HTTP line with implicit
 // header asserts, [Captures] and [Asserts]. Anything else in the format is
 // rejected with an error naming it, never ignored.
 package hurl
 
 import (
+	"bytes"
+	"encoding/xml"
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -59,6 +63,7 @@ type Pair struct {
 type Body struct {
 	Line int
 	JSON bool // a JSON object or array, or a ```json block: sent as application/json
+	XML  bool // an XML document: sent as written, as application/xml
 	Text string
 }
 
@@ -423,7 +428,7 @@ func (p *parser) body() (*Body, error) {
 	case strings.HasPrefix(l, "{"), strings.HasPrefix(l, "["):
 		return p.json()
 	case strings.HasPrefix(l, "<"):
-		return nil, parseErr(start, "XML bodies are not supported")
+		return p.xml()
 	default:
 		return nil, parseErr(start, "%s bodies are not supported", strings.SplitN(l, ",", 2)[0])
 	}
@@ -460,6 +465,85 @@ func (p *parser) json() (*Body, error) {
 		}
 	}
 	return nil, parseErr(start, "unterminated JSON body")
+}
+
+// xml reads an XML body: from its first line to the end of its root
+// element, which must end its line but for spaces and a # comment, as in
+// hurl. The document must be well formed and UTF-8.
+func (p *parser) xml() (*Body, error) {
+	start := p.num()
+	rest := strings.Join(append([]string{p.cur()}, p.lines[p.i+1:]...), "\n")
+	d := xml.NewDecoder(strings.NewReader(rest))
+	// The body is sent as written, so the encoding needn't be decoded:
+	// these are the ASCII-compatible ones hurl accepts too.
+	var charset string
+	d.CharsetReader = func(label string, r io.Reader) (io.Reader, error) {
+		switch strings.ToLower(label) {
+		case "iso-8859-1", "us-ascii":
+			return r, nil
+		}
+		charset = label
+		return nil, errors.New("not supported")
+	}
+	// The line where d's last token ended, in the file.
+	line := func() int { l, _ := d.InputPos(); return start + l - 1 }
+	fail := func(err error) (*Body, error) {
+		var se *xml.SyntaxError
+		switch {
+		case charset != "":
+			return nil, parseErr(start, "XML encoding %q is not supported; use UTF-8", charset)
+		case errors.As(err, &se) && strings.Contains(se.Msg, "unexpected EOF"):
+			return nil, parseErr(start, "unterminated XML body")
+		case errors.As(err, &se):
+			return nil, parseErr(start+se.Line-1, "XML body: %s", se.Msg)
+		}
+		return nil, parseErr(line(), "XML body: %v", err)
+	}
+	depth := 0
+	for {
+		at := d.InputOffset()
+		tok, err := d.Token()
+		if err == io.EOF {
+			return nil, parseErr(start, "XML body has no root element")
+		}
+		if err != nil {
+			return fail(err)
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			// encoding/xml allows these; hurl doesn't.
+			seen := map[xml.Name]bool{}
+			for _, a := range t.Attr {
+				if seen[a.Name] {
+					return nil, parseErr(line(), "XML body: attribute %s given twice", a.Name.Local)
+				}
+				seen[a.Name] = true
+			}
+			depth++
+		case xml.EndElement:
+			depth--
+		case xml.CharData:
+			if depth == 0 && len(bytes.TrimSpace(t)) > 0 {
+				// The root hasn't started: we stop where it ends.
+				lead := len(t) - len(bytes.TrimLeft(t, " \t\r\n"))
+				return nil, parseErr(start+strings.Count(rest[:int(at)+lead], "\n"), "XML body: text before the root element")
+			}
+		case xml.ProcInst:
+			if t.Target == "xml" && at > 0 {
+				return nil, parseErr(line(), "XML body: the XML declaration must come first")
+			}
+		}
+		if _, ok := tok.(xml.EndElement); !ok || depth > 0 {
+			continue
+		}
+		end := int(d.InputOffset())
+		after, _, _ := strings.Cut(rest[end:], "\n")
+		if a := strings.TrimSpace(after); a != "" && !strings.HasPrefix(a, "#") {
+			return nil, parseErr(line(), "unexpected %q after the XML body", a)
+		}
+		p.i = line()
+		return &Body{Line: start, XML: true, Text: rest[:end]}, nil
+	}
 }
 
 // responseSections reads the sections after the HTTP line.

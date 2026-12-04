@@ -128,3 +128,30 @@ func TestRequestLikeHurl(t *testing.T) {
 		t.Errorf("``` body = %q, %q", body, ctype)
 	}
 }
+
+// XML goes out as written, templates included, as application/xml unless
+// the file says otherwise: as hurl sends it.
+func TestRunXML(t *testing.T) {
+	var ctype, body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		ctype, body = r.Header.Get("Content-Type"), string(b)
+	}))
+	defer srv.Close()
+	r := &Runner{Client: NewClient(0), Out: io.Discard, Lookup: func(string) (string, bool) { return "7", true }}
+	for src, want := range map[string]string{
+		"POST " + srv.URL + "\n<a>{{id}}</a>\n":                         "application/xml <a>{{id}}</a>",
+		"POST " + srv.URL + "\nContent-Type: text/xml\n<a>{{id}}</a>\n": "text/xml <a>{{id}}</a>",
+	} {
+		es, err := Parse(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Run(context.Background(), es[0]); err != nil {
+			t.Fatal(err)
+		}
+		if got := ctype + " " + body; got != want {
+			t.Errorf("server saw %q, want %q", got, want)
+		}
+	}
+}
