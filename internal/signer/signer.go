@@ -11,22 +11,24 @@
 // base64.
 //
 // The signer gets the request as it will be sent, after encryption, and
-// answers {"headers": [[…]], "remove": […], "query": [[…]]}, all optional.
+// answers {"headers": [[…]], "remove": […], "query": [[…]], "secrets": […]},
+// all optional.
 //
 // The encrypter runs as "cmd request" before signing (the word goes after
 // the command, as git passes a file to its editor command), getting the
-// request and answering {"body": "<base64>", "headers": [[…]], "remove": […]};
-// then as "cmd response", getting {"request": …as sent…, "response": …} and
-// answering {"body": "<base64>"}. All fields are optional: without a body,
-// the body stays as it is. "text" gives a body as plain text instead of
-// "body". Both calls share GROWL_STATE, a private directory removed once
-// the response is handled.
+// request and answering {"body": "<base64>", "headers": [[…]], "remove": […],
+// "secrets": […]}; then as "cmd response", getting {"request": …as sent…,
+// "response": …} and answering {"body": "<base64>", "secrets": […]}. All
+// fields are optional: without a body, the body stays as it is. "text"
+// gives a body as plain text instead of "body". Both calls share
+// GROWL_STATE, a private directory removed once the response is handled.
 //
 // Headers a command returns are set, replacing any of the same name, and
 // those it names in "remove" are removed; Content-Length and Host can't be
 // removed, and Content-Length can't be set. Query parameters are appended.
-// Unknown fields are an error. Every call gets GROWL_FILE and GROWL_LINE;
-// its stderr is passed on, and a non-zero exit fails the request.
+// "secrets" are values growl hides in its output. Unknown fields are an
+// error. Every call gets GROWL_FILE and GROWL_LINE; its stderr is passed
+// on, and a non-zero exit fails the request.
 package signer
 
 import (
@@ -138,7 +140,8 @@ func (b body) check() ([]byte, error) {
 func (c *Command) Sign(ctx context.Context, line int, req hurl.Message) (*hurl.Signed, error) {
 	var out struct {
 		edits
-		Query [][]string `json:"query"`
+		Query   [][]string `json:"query"`
+		Secrets []string   `json:"secrets"`
 	}
 	if err := c.call(ctx, nil, line, "", toWire(req), &out); err != nil {
 		return nil, err
@@ -147,7 +150,7 @@ func (c *Command) Sign(ctx context.Context, line int, req hurl.Message) (*hurl.S
 	if err != nil {
 		return nil, err
 	}
-	s := &hurl.Signed{Header: h, Remove: remove}
+	s := &hurl.Signed{Header: h, Remove: remove, Secrets: out.Secrets}
 	for _, p := range out.Query {
 		if len(p) != 2 || p[0] == "" {
 			return nil, fmt.Errorf("want each query parameter as [name, value], got %q", p)
@@ -166,6 +169,7 @@ func (c *Command) Encrypt(ctx context.Context, line int, req hurl.Message) (*hur
 	var out struct {
 		edits
 		body
+		Secrets []string `json:"secrets"`
 	}
 	if err := c.call(ctx, []string{"request"}, line, state, toWire(req), &out); err != nil {
 		closeState()
@@ -181,12 +185,16 @@ func (c *Command) Encrypt(ctx context.Context, line int, req hurl.Message) (*hur
 		return nil, fmt.Errorf("request: %w", err)
 	}
 	return &hurl.Encrypted{
-		Body:   b,
-		Header: h,
-		Remove: remove,
-		Close:  closeState,
+		Body:    b,
+		Header:  h,
+		Remove:  remove,
+		Secrets: out.Secrets,
+		Close:   closeState,
 		Decrypt: func(ctx context.Context, req, resp hurl.Message) (*hurl.Decrypted, error) {
-			var out body
+			var out struct {
+				body
+				Secrets []string `json:"secrets"`
+			}
 			in := struct {
 				Request  message `json:"request"`
 				Response message `json:"response"`
@@ -194,11 +202,11 @@ func (c *Command) Encrypt(ctx context.Context, line int, req hurl.Message) (*hur
 			if err := c.call(ctx, []string{"response"}, line, state, in, &out); err != nil {
 				return nil, err
 			}
-			b, err := out.check()
+			b, err := out.body.check()
 			if err != nil {
 				return nil, fmt.Errorf("response: %w", err)
 			}
-			return &hurl.Decrypted{Body: b}, nil
+			return &hurl.Decrypted{Body: b, Secrets: out.Secrets}, nil
 		},
 	}, nil
 }

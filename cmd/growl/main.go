@@ -142,7 +142,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		Headers:    *headers,
 		Vars:       vars,
 		CapturedAt: capturedAt,
-		OnSecret:   func(s string) { hidden.vs = append(hidden.vs, s) },
+		OnSecret: func(s string) {
+			if s != "" { // replacing "" would put *** between every byte
+				hidden.vs = append(hidden.vs, s)
+			}
+		},
 		Lookup: func(v string) (string, bool) {
 			for _, k := range []string{"GROWL_VARIABLE_" + v, "HURL_VARIABLE_" + v, v} {
 				if s, ok := getenv(k); ok {

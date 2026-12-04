@@ -158,28 +158,30 @@ func TestSignerSeesCookies(t *testing.T) {
 }
 
 // passThrough is an encrypter and signer that changes nothing, except to
-// remove X-Mode and X-Gone.
+// remove X-Mode and hide what it's told to.
 type passThrough struct {
-	sent Message
+	secrets []string
+	sent    Message
 }
 
 func (p *passThrough) Name() string { return "pass" }
 
 func (p *passThrough) Encrypt(_ context.Context, line int, m Message) (*Encrypted, error) {
 	return &Encrypted{
-		Body:   m.Body, // the same body is no change
-		Header: http.Header{"Content-Type": m.Header["Content-Type"]},
-		Remove: []string{"x-mode"},
-		Close:  func() {},
+		Body:    m.Body, // the same body is no change
+		Header:  http.Header{"Content-Type": m.Header["Content-Type"]},
+		Remove:  []string{"x-mode"},
+		Secrets: p.secrets,
+		Close:   func() {},
 		Decrypt: func(_ context.Context, req, resp Message) (*Decrypted, error) {
 			p.sent = req
-			return &Decrypted{}, nil
+			return &Decrypted{Secrets: []string{"resp-secret", ""}}, nil
 		},
 	}, nil
 }
 
 func (p *passThrough) Sign(_ context.Context, line int, m Message) (*Signed, error) {
-	return &Signed{Remove: []string{"X-Gone"}}, nil
+	return &Signed{Remove: []string{"X-Gone"}, Secrets: []string{"sign-secret"}}, nil
 }
 
 func TestRunPassThrough(t *testing.T) {
@@ -189,9 +191,11 @@ func TestRunPassThrough(t *testing.T) {
 		io.WriteString(w, "plain")
 	}))
 	defer srv.Close()
-	p := &passThrough{}
+	p := &passThrough{secrets: []string{"enc-secret"}}
 	var out strings.Builder
-	r := &Runner{Client: NewClient(0), Out: &out, Encrypter: p, Signer: p}
+	var secrets []string
+	r := &Runner{Client: NewClient(0), Out: &out, Encrypter: p, Signer: p,
+		OnSecret: func(s string) { secrets = append(secrets, s) }}
 	run := func(src string) {
 		t.Helper()
 		out.Reset()
@@ -211,6 +215,9 @@ func TestRunPassThrough(t *testing.T) {
 	}
 	if got.Header.Get("Content-Type") != "text/plain" {
 		t.Errorf("server saw %v", got.Header)
+	}
+	if strings.Join(secrets, ",") != "enc-secret,sign-secret,resp-secret" {
+		t.Errorf("secrets %q", secrets)
 	}
 
 	// Removed headers aren't sent, and the notes say so; Decrypt sees the

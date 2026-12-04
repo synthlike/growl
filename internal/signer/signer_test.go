@@ -49,7 +49,7 @@ var req = hurl.Message{Method: "POST", URL: "http://a/x", Body: []byte("hi\n"),
 func TestSign(t *testing.T) {
 	dir := t.TempDir()
 	var stderr strings.Builder
-	c := &Command{Cmd: script(t, dir, `{"headers": [["x-sig", "s"], ["X-Sig", "t"]], "query": [["sig", "1"]], "remove": ["x-mode"]}`), File: "api.hurl", Stderr: &stderr}
+	c := &Command{Cmd: script(t, dir, `{"headers": [["x-sig", "s"], ["X-Sig", "t"]], "query": [["sig", "1"]], "remove": ["x-mode"], "secrets": ["s"]}`), File: "api.hurl", Stderr: &stderr}
 	s, err := c.Sign(context.Background(), 7, req)
 	if err != nil {
 		t.Fatal(err)
@@ -62,7 +62,7 @@ func TestSign(t *testing.T) {
 		t.Errorf("env: %s", got)
 	}
 	if strings.Join(s.Header["X-Sig"], ",") != "s,t" || len(s.Header) != 1 || len(s.Query) != 1 || s.Query[0] != [2]string{"sig", "1"} ||
-		!slices.Equal(s.Remove, []string{"x-mode"}) {
+		!slices.Equal(s.Remove, []string{"x-mode"}) || !slices.Equal(s.Secrets, []string{"s"}) {
 		t.Errorf("signed = %+v", s)
 	}
 	if stderr.String() != "note\n" {
@@ -71,32 +71,32 @@ func TestSign(t *testing.T) {
 
 	// Every field is optional.
 	if s, err := (&Command{Cmd: `cat >/dev/null; echo '{}'`}).Sign(context.Background(), 1, req); err != nil ||
-		len(s.Header) != 0 || s.Query != nil || s.Remove != nil {
+		len(s.Header) != 0 || s.Query != nil || s.Remove != nil || s.Secrets != nil {
 		t.Errorf("empty answer: %+v, %v", s, err)
 	}
 }
 
 func TestEncrypt(t *testing.T) {
 	dir := t.TempDir()
-	c := &Command{Cmd: script(t, dir, `{"body": "cmVxdWVzdA==", "headers": [["X-Key", "k"]], "remove": ["B"]}`), File: "api.hurl"}
+	c := &Command{Cmd: script(t, dir, `{"body": "cmVxdWVzdA==", "headers": [["X-Key", "k"]], "remove": ["B"], "secrets": ["k"]}`), File: "api.hurl"}
 	enc, err := c.Encrypt(context.Background(), 3, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(enc.Body) != "request" || enc.Header.Get("X-Key") != "k" || !slices.Equal(enc.Remove, []string{"B"}) {
+	if string(enc.Body) != "request" || enc.Header.Get("X-Key") != "k" || !slices.Equal(enc.Remove, []string{"B"}) || !slices.Equal(enc.Secrets, []string{"k"}) {
 		t.Errorf("encrypted = %+v", enc)
 	}
 	if got := read(t, dir, "request.json"); !strings.Contains(got, `"body":"aGkK"`) {
 		t.Errorf("request input: %s", got)
 	}
 
-	c.Cmd = script(t, dir, `{"body": "cGxhaW4="}`)
+	c.Cmd = script(t, dir, `{"body": "cGxhaW4=", "secrets": ["p"]}`)
 	resp := hurl.Message{Status: 200, Header: http.Header{"X-Iv": {"v"}}, Body: []byte{0xff, 0}}
 	plain, err := enc.Decrypt(context.Background(), req, resp)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(plain.Body) != "plain" {
+	if string(plain.Body) != "plain" || !slices.Equal(plain.Secrets, []string{"p"}) {
 		t.Errorf("decrypted = %+v", plain)
 	}
 	got := read(t, dir, "response.json")

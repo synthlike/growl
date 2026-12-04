@@ -218,6 +218,22 @@ func TestSignerAndEncrypt(t *testing.T) {
 	}
 }
 
+func TestHookSecrets(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, r.URL.Query().Get("token")+" "+r.Header.Get("X-Session")+"\n")
+	}))
+	defer srv.Close()
+	sign := `cat >/dev/null; echo '{"query": [["token", "tok-123"]], "secrets": ["tok-123", ""]}'`
+	encrypt := `cat >/dev/null; [ "$1" = request ] && echo '{"headers": [["X-Session", "sess-456"]], "secrets": ["sess-456"]}' || echo '{}'; :`
+	var out strings.Builder
+	code := run(context.Background(), []string{"-signer", sign, "-encrypt", encrypt, "-stdin", "a.hurl"},
+		strings.NewReader("GET "+srv.URL+"\n"), &out, io.Discard, func(string) (string, bool) { return "", false }, nil)
+	got := out.String()
+	if code != 0 || strings.Contains(got, "tok-123") || strings.Contains(got, "sess-456") || !strings.Contains(got, "token=***") || !strings.Contains(got, "\n*** ***\n") {
+		t.Errorf("code %d, output:\n%s", code, got)
+	}
+}
+
 func TestVersion(t *testing.T) {
 	var out strings.Builder
 	if code := run(context.Background(), []string{"-version"}, nil, &out, io.Discard, func(string) (string, bool) { return "", false }, nil); code != 0 || !strings.HasPrefix(out.String(), "growl ") {

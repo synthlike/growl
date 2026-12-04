@@ -294,6 +294,13 @@ and growl doesn't claim it did anything. Instead of a base64 `"body"`, an
 answer can give `"text"`. To read a text body, jq's `@base64d` decodes it:
 `jq -r '.body | @base64d'`.
 
+Any answer can list `"secrets"`, values growl then prints as `***`, such as
+a token a command added:
+
+```json
+{"headers": [["Authorization", "Bearer …"]], "secrets": ["…"]}
+```
+
 The rules:
 
 - The order is encrypt, sign, send, then decrypt.

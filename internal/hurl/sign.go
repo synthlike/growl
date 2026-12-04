@@ -33,9 +33,10 @@ type Signer interface {
 
 // Signed is what a Signer adds to a request.
 type Signed struct {
-	Header http.Header // set, replacing headers of the same name
-	Remove []string    // names of headers to remove
-	Query  [][2]string // appended to the URL's query, in order
+	Header  http.Header // set, replacing headers of the same name
+	Remove  []string    // names of headers to remove
+	Query   [][2]string // appended to the URL's query, in order
+	Secrets []string    // values to hide in output
 }
 
 // Encrypter replaces each request's body before it's signed, and its
@@ -48,9 +49,10 @@ type Encrypter interface {
 
 // Encrypted is an encrypted request body, and how to decrypt the response.
 type Encrypted struct {
-	Body   []byte      // the body to send; nil leaves it as it is
-	Header http.Header // set, replacing headers of the same name
-	Remove []string    // names of headers to remove
+	Body    []byte      // the body to send; nil leaves it as it is
+	Header  http.Header // set, replacing headers of the same name
+	Remove  []string    // names of headers to remove
+	Secrets []string    // values to hide in output
 	// Decrypt returns the response's body, given the request as sent.
 	Decrypt func(ctx context.Context, req, resp Message) (*Decrypted, error)
 	// Close releases what Encrypt and Decrypt share.
@@ -59,7 +61,8 @@ type Encrypted struct {
 
 // Decrypted is a response's decrypted body.
 type Decrypted struct {
-	Body []byte // the body to print and check; nil leaves it as it is
+	Body    []byte   // the body to print and check; nil leaves it as it is
+	Secrets []string // values to hide in output
 }
 
 // message reads req into a Message, leaving req able to send its body.
@@ -125,6 +128,7 @@ func (r *Runner) encrypt(ctx context.Context, line int, req *http.Request) (*Enc
 	if err != nil {
 		return nil, &Error{Line: line, Msg: "encrypt: " + err.Error(), Code: ExitRuntime}
 	}
+	r.secret(enc.Secrets)
 	var changed []string
 	if enc.Body != nil && !bytes.Equal(enc.Body, m.Body) {
 		setBody(req, enc.Body)
@@ -141,6 +145,7 @@ func (r *Runner) decrypt(ctx context.Context, line int, enc *Encrypted, sent, go
 	if err != nil {
 		return nil, &Error{Line: line, Msg: "decrypt: " + err.Error(), Code: ExitRuntime}
 	}
+	r.secret(d.Secrets)
 	if d.Body == nil || bytes.Equal(d.Body, got.Body) {
 		return got.Body, nil
 	}
@@ -158,6 +163,7 @@ func (r *Runner) sign(ctx context.Context, line int, req *http.Request) error {
 	if err != nil {
 		return &Error{Line: line, Msg: "signer: " + err.Error(), Code: ExitRuntime}
 	}
+	r.secret(s.Secrets)
 	changed, removed := edit(req, s.Header, s.Remove)
 	if len(s.Query) > 0 {
 		q := []string{}
@@ -172,6 +178,15 @@ func (r *Runner) sign(ctx context.Context, line int, req *http.Request) error {
 	}
 	r.note("signed by", r.Signer.Name(), changed, removed)
 	return nil
+}
+
+// secret hands values a signer or encrypter wants hidden to OnSecret.
+func (r *Runner) secret(vs []string) {
+	for _, v := range vs {
+		if v != "" && r.OnSecret != nil {
+			r.OnSecret(v)
+		}
+	}
 }
 
 // note queues a line saying what a signer or encrypter changed, printed
