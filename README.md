@@ -309,8 +309,10 @@ The rules:
   `Host` can be removed. A header can't be both set and removed.
 - Unknown fields are an error, so a typo doesn't quietly send an unsigned
   request.
-- Every call gets `$GROWL_FILE` and `$GROWL_LINE`. Its stderr is shown, and
-  a non-zero exit fails the request with it.
+- Every call gets `$GROWL_FILE`, `$GROWL_LINE` and `$GROWL_PROTOCOL`, the
+  version of this protocol (now `2`; it goes up when answers gain fields, and
+  wasn't set before). Its stderr is shown, and a non-zero exit fails the
+  request with it.
 - The word `request` or `response` goes after the command, as if typed
   there, so a command can be a script path with arguments.
 - The output notes only what a command changed: `# signed by cmd: X-Sig;

@@ -19,7 +19,7 @@ func script(t *testing.T, dir, out string) string {
 	f := filepath.Join(dir, "cmd.sh")
 	src := `p=${1:-sign}
 cat >` + dir + `/$p.json
-echo "$GROWL_FILE:$GROWL_LINE" >` + dir + `/$p.env
+echo "$GROWL_PROTOCOL $GROWL_FILE:$GROWL_LINE" >` + dir + `/$p.env
 if [ -n "${GROWL_STATE:-}" ]; then
 	echo "$p" >>"$GROWL_STATE/log"
 	cp "$GROWL_STATE/log" ` + dir + `/$p.log
@@ -58,7 +58,7 @@ func TestSign(t *testing.T) {
 	if got := read(t, dir, "sign.json"); got != want {
 		t.Errorf("input:\n%s\nwant\n%s", got, want)
 	}
-	if got := read(t, dir, "sign.env"); got != "api.hurl:7" {
+	if got := read(t, dir, "sign.env"); got != "2 api.hurl:7" {
 		t.Errorf("env: %s", got)
 	}
 	if strings.Join(s.Header["X-Sig"], ",") != "s,t" || len(s.Header) != 1 || len(s.Query) != 1 || s.Query[0] != [2]string{"sig", "1"} ||

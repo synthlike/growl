@@ -27,8 +27,8 @@
 // those it names in "remove" are removed; Content-Length and Host can't be
 // removed, and Content-Length can't be set. Query parameters are appended.
 // "secrets" are values growl hides in its output. Unknown fields are an
-// error. Every call gets GROWL_FILE and GROWL_LINE; its stderr is passed
-// on, and a non-zero exit fails the request.
+// error. Every call gets GROWL_PROTOCOL, GROWL_FILE and GROWL_LINE; its
+// stderr is passed on, and a non-zero exit fails the request.
 package signer
 
 import (
@@ -48,6 +48,12 @@ import (
 
 	"github.com/synthlike/growl/internal/hurl"
 )
+
+// Protocol is the version of the protocol, in GROWL_PROTOCOL. It goes up
+// when answers can carry new fields, so a command can tell which ones growl
+// accepts: 2 added "remove", "secrets", "text" and optional bodies. Before
+// it, GROWL_PROTOCOL wasn't set.
+const Protocol = 2
 
 // Command is a hurl.Signer and hurl.Encrypter that runs a shell command.
 type Command struct {
@@ -220,7 +226,7 @@ func (c *Command) call(ctx context.Context, args []string, line int, state strin
 	}
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "/bin/sh", append([]string{"-c", c.Cmd + ` "$@"`, "sh"}, args...)...)
-	cmd.Env = append(os.Environ(), "GROWL_FILE="+c.File, "GROWL_LINE="+strconv.Itoa(line))
+	cmd.Env = append(os.Environ(), "GROWL_PROTOCOL="+strconv.Itoa(Protocol), "GROWL_FILE="+c.File, "GROWL_LINE="+strconv.Itoa(line))
 	if state != "" {
 		cmd.Env = append(cmd.Env, "GROWL_STATE="+state)
 	}
