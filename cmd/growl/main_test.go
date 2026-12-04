@@ -215,3 +215,10 @@ func TestSignerAndEncrypt(t *testing.T) {
 		}
 	}
 }
+
+func TestVersion(t *testing.T) {
+	var out strings.Builder
+	if code := run(context.Background(), []string{"-version"}, nil, &out, io.Discard, func(string) (string, bool) { return "", false }, nil); code != 0 || !strings.HasPrefix(out.String(), "growl ") {
+		t.Errorf("code %d, output %q", code, out.String())
+	}
+}

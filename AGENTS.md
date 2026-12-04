@@ -6,7 +6,7 @@ JSON asserts and captures, built to run one request at a time from an editor
 
 ## Layout
 
-- `cmd/growl`: entry point (`growl [-line n | -to n] [-variable n=v] [-variables-file f] [-signer cmd] [-encrypt cmd] [-stdin] [-i] file.hurl`).
+- `cmd/growl`: entry point (`growl [-line n | -to n] [-variable n=v] [-variables-file f] [-signer cmd] [-encrypt cmd] [-stdin] [-i] file.hurl`, or `growl -version`).
 - `internal/hurl`: parser (with line numbers), templates, JSONPath, asserts, runner, and the `Signer` and `Encrypter` hooks.
 - `internal/signer`: the `-signer` and `-encrypt` command protocol (JSON on stdin/stdout).
 - `examples/signers`: HMAC and RSA signer and AES+RSA encrypt scripts (jq, openssl,

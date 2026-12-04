@@ -120,6 +120,7 @@ responses, so run a login request with `-to`.
 | `-timeout d` | Give up on a request after `d`, such as `30s` (default: never) |
 | `-signer cmd` | Add headers or query parameters to each request with a command; default `$GROWL_SIGNER` |
 | `-encrypt cmd` | Encrypt each request's body, and decrypt its response's, with a command; default `$GROWL_ENCRYPT` |
+| `-version` | Print growl's version |
 
 ## Variables and secrets
 

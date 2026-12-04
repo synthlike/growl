@@ -2,6 +2,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"syscall"
 
@@ -27,6 +29,7 @@ func main() {
 
 const usage = `usage: growl [-line n | -to n] [-variable name=value]... [-variables-file file]...
              [-signer cmd] [-encrypt cmd] [-stdin] [-i] [-timeout d] file.hurl
+       growl -version
 
 Runs the requests in a Hurl file in order: all of them, only the one at
 -line, or the ones up to and including it with -to. Captures carry over
@@ -50,6 +53,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	to := fs.Int("to", 0, "run the requests up to and including the one at this line")
 	fromStdin := fs.Bool("stdin", false, "read the file's text from stdin; the file argument only names it")
 	headers := fs.Bool("i", false, "print response headers")
+	version := fs.Bool("version", false, "print growl's version and exit")
 	timeout := fs.Duration("timeout", 0, "per-request timeout, such as 30s (default none)")
 	fromEnv := func(k string) string {
 		if v, ok := getenv(k); ok {
@@ -64,6 +68,10 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fs.Var(&files, "variables-file", "read name=value lines from a file (repeatable)")
 	if err := fs.Parse(args); err != nil {
 		return 1
+	}
+	if *version {
+		fmt.Fprintln(stdout, "growl", buildVersion())
+		return 0
 	}
 	if fs.NArg() != 1 || *line > 0 && *to > 0 {
 		fs.Usage()
@@ -159,6 +167,16 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	return 0
+}
+
+// buildVersion is the module version go install recorded, such as v0.5.0,
+// or a pseudo-version for a build from a checkout, and the Go version.
+func buildVersion() string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return "(unknown)"
+	}
+	return fmt.Sprintf("%s (%s)", cmp.Or(bi.Main.Version, "(devel)"), bi.GoVersion)
 }
 
 var secretRe = regexp.MustCompile(`(?i)token|secret|passw|api_?key|private|credential`)
