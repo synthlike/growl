@@ -157,8 +157,11 @@ func TestSignerSeesCookies(t *testing.T) {
 	}
 }
 
-// passThrough is an encrypter and signer that changes nothing.
-type passThrough struct{}
+// passThrough is an encrypter and signer that changes nothing, except to
+// remove X-Mode and X-Gone.
+type passThrough struct {
+	sent Message
+}
 
 func (p *passThrough) Name() string { return "pass" }
 
@@ -166,15 +169,17 @@ func (p *passThrough) Encrypt(_ context.Context, line int, m Message) (*Encrypte
 	return &Encrypted{
 		Body:   m.Body, // the same body is no change
 		Header: http.Header{"Content-Type": m.Header["Content-Type"]},
+		Remove: []string{"x-mode"},
 		Close:  func() {},
 		Decrypt: func(_ context.Context, req, resp Message) (*Decrypted, error) {
+			p.sent = req
 			return &Decrypted{}, nil
 		},
 	}, nil
 }
 
 func (p *passThrough) Sign(_ context.Context, line int, m Message) (*Signed, error) {
-	return &Signed{}, nil
+	return &Signed{Remove: []string{"X-Gone"}}, nil
 }
 
 func TestRunPassThrough(t *testing.T) {
@@ -187,19 +192,38 @@ func TestRunPassThrough(t *testing.T) {
 	p := &passThrough{}
 	var out strings.Builder
 	r := &Runner{Client: NewClient(0), Out: &out, Encrypter: p, Signer: p}
-	es, err := Parse("POST " + srv.URL + "\nContent-Type: text/plain\n`hello`\nHTTP 200\n[Asserts]\nbody == \"plain\"\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := r.Run(context.Background(), es[0]); err != nil {
-		t.Fatalf("%v\n%s", err, out.String())
+	run := func(src string) {
+		t.Helper()
+		out.Reset()
+		es, err := Parse(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.Run(context.Background(), es[0]); err != nil {
+			t.Fatalf("%v\n%s", err, out.String())
+		}
 	}
 
 	// Nothing to change: no notes, and the request goes out as written.
+	run("POST " + srv.URL + "\nContent-Type: text/plain\n`hello`\nHTTP 200\n[Asserts]\nbody == \"plain\"\n")
 	if strings.Contains(out.String(), "#") {
 		t.Errorf("notes for a request nothing changed:\n%s", out.String())
 	}
 	if got.Header.Get("Content-Type") != "text/plain" {
 		t.Errorf("server saw %v", got.Header)
+	}
+
+	// Removed headers aren't sent, and the notes say so; Decrypt sees the
+	// request without them.
+	run("GET " + srv.URL + "\nX-Mode: tamper\nX-Gone: 1\nX-Kept: 1\n")
+	if got.Header.Get("X-Mode") != "" || got.Header.Get("X-Gone") != "" || got.Header.Get("X-Kept") != "1" {
+		t.Errorf("server saw %v", got.Header)
+	}
+	if p.sent.Header.Get("X-Mode") != "" {
+		t.Errorf("decrypt saw %v", p.sent.Header)
+	}
+	want := "# encrypted by pass: removed X-Mode\n# signed by pass: removed X-Gone\n"
+	if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "decrypted") {
+		t.Errorf("output:\n%s\nwant\n%s", out.String(), want)
 	}
 }

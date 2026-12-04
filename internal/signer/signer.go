@@ -11,21 +11,22 @@
 // base64.
 //
 // The signer gets the request as it will be sent, after encryption, and
-// answers {"headers": [[…]], "query": [[…]]}, both optional.
+// answers {"headers": [[…]], "remove": […], "query": [[…]]}, all optional.
 //
 // The encrypter runs as "cmd request" before signing (the word goes after
 // the command, as git passes a file to its editor command), getting the
-// request and answering {"body": "<base64>", "headers": [[…]]}; then as
-// "cmd response", getting {"request": …as sent…, "response": …} and
+// request and answering {"body": "<base64>", "headers": [[…]], "remove": […]};
+// then as "cmd response", getting {"request": …as sent…, "response": …} and
 // answering {"body": "<base64>"}. All fields are optional: without a body,
 // the body stays as it is. "text" gives a body as plain text instead of
 // "body". Both calls share GROWL_STATE, a private directory removed once
 // the response is handled.
 //
-// Headers a command returns are set, replacing any of the same name;
-// Content-Length can't be set. Query parameters are appended. Unknown fields
-// are an error. Every call gets GROWL_FILE and GROWL_LINE; its stderr is
-// passed on, and a non-zero exit fails the request.
+// Headers a command returns are set, replacing any of the same name, and
+// those it names in "remove" are removed; Content-Length and Host can't be
+// removed, and Content-Length can't be set. Query parameters are appended.
+// Unknown fields are an error. Every call gets GROWL_FILE and GROWL_LINE;
+// its stderr is passed on, and a non-zero exit fails the request.
 package signer
 
 import (
@@ -81,22 +82,39 @@ func toWire(m hurl.Message) message {
 	return w
 }
 
-// headers turns returned [name, value] pairs into headers to set.
-func headers(pairs [][]string) (http.Header, error) {
+// edits are the header changes in an answer.
+type edits struct {
+	Headers [][]string `json:"headers"`
+	Remove  []string   `json:"remove"`
+}
+
+// check turns returned [name, value] pairs into headers to set, and checks
+// the names to remove.
+func (e edits) check() (http.Header, []string, error) {
 	h := http.Header{}
-	for _, p := range pairs {
+	for _, p := range e.Headers {
 		if len(p) != 2 || p[0] == "" {
-			return nil, fmt.Errorf("want each header as [name, value], got %q", p)
+			return nil, nil, fmt.Errorf("want each header as [name, value], got %q", p)
 		}
 		h.Add(p[0], p[1])
 	}
 	if _, ok := h["Content-Length"]; ok {
-		return nil, errors.New("Content-Length can't be set")
+		return nil, nil, errors.New("Content-Length can't be set")
 	}
 	if len(h["Host"]) > 1 {
-		return nil, errors.New("Host can be set once")
+		return nil, nil, errors.New("Host can be set once")
 	}
-	return h, nil
+	for _, k := range e.Remove {
+		switch c := http.CanonicalHeaderKey(k); {
+		case k == "":
+			return nil, nil, errors.New("want header names to remove, got \"\"")
+		case c == "Host" || c == "Content-Length":
+			return nil, nil, fmt.Errorf("%s can't be removed", c)
+		case h[c] != nil:
+			return nil, nil, fmt.Errorf("%s can't be both set and removed", c)
+		}
+	}
+	return h, e.Remove, nil
 }
 
 // body is the body in an answer: nil without one.
@@ -119,17 +137,17 @@ func (b body) check() ([]byte, error) {
 
 func (c *Command) Sign(ctx context.Context, line int, req hurl.Message) (*hurl.Signed, error) {
 	var out struct {
-		Headers [][]string `json:"headers"`
-		Query   [][]string `json:"query"`
+		edits
+		Query [][]string `json:"query"`
 	}
 	if err := c.call(ctx, nil, line, "", toWire(req), &out); err != nil {
 		return nil, err
 	}
-	h, err := headers(out.Headers)
+	h, remove, err := out.check()
 	if err != nil {
 		return nil, err
 	}
-	s := &hurl.Signed{Header: h}
+	s := &hurl.Signed{Header: h, Remove: remove}
 	for _, p := range out.Query {
 		if len(p) != 2 || p[0] == "" {
 			return nil, fmt.Errorf("want each query parameter as [name, value], got %q", p)
@@ -146,14 +164,14 @@ func (c *Command) Encrypt(ctx context.Context, line int, req hurl.Message) (*hur
 	}
 	closeState := func() { os.RemoveAll(state) }
 	var out struct {
-		Headers [][]string `json:"headers"`
+		edits
 		body
 	}
 	if err := c.call(ctx, []string{"request"}, line, state, toWire(req), &out); err != nil {
 		closeState()
 		return nil, err
 	}
-	h, err := headers(out.Headers)
+	h, remove, err := out.edits.check()
 	var b []byte
 	if err == nil {
 		b, err = out.body.check()
@@ -165,6 +183,7 @@ func (c *Command) Encrypt(ctx context.Context, line int, req hurl.Message) (*hur
 	return &hurl.Encrypted{
 		Body:   b,
 		Header: h,
+		Remove: remove,
 		Close:  closeState,
 		Decrypt: func(ctx context.Context, req, resp hurl.Message) (*hurl.Decrypted, error) {
 			var out body

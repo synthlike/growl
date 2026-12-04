@@ -34,6 +34,7 @@ type Signer interface {
 // Signed is what a Signer adds to a request.
 type Signed struct {
 	Header http.Header // set, replacing headers of the same name
+	Remove []string    // names of headers to remove
 	Query  [][2]string // appended to the URL's query, in order
 }
 
@@ -49,6 +50,7 @@ type Encrypter interface {
 type Encrypted struct {
 	Body   []byte      // the body to send; nil leaves it as it is
 	Header http.Header // set, replacing headers of the same name
+	Remove []string    // names of headers to remove
 	// Decrypt returns the response's body, given the request as sent.
 	Decrypt func(ctx context.Context, req, resp Message) (*Decrypted, error)
 	// Close releases what Encrypt and Decrypt share.
@@ -85,9 +87,10 @@ func setBody(req *http.Request, b []byte) {
 	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(b)), nil }
 }
 
-// edit sets each header in h on req, replacing any of the same name. It
-// returns the names of headers whose values it changed, for the note.
-func edit(req *http.Request, h http.Header) (changed []string) {
+// edit sets each header in h on req, replacing any of the same name, then
+// removes those named in remove. It returns the names of headers whose
+// values it changed and of those it removed, for the note.
+func edit(req *http.Request, h http.Header, remove []string) (changed, removed []string) {
 	for _, k := range slices.Sorted(maps.Keys(h)) {
 		if k == "Host" {
 			if h.Get(k) != cmp.Or(req.Host, req.URL.Host) {
@@ -101,7 +104,14 @@ func edit(req *http.Request, h http.Header) (changed []string) {
 		}
 		req.Header[k] = h[k]
 	}
-	return changed
+	for _, k := range remove {
+		k = http.CanonicalHeaderKey(k)
+		if _, ok := req.Header[k]; ok {
+			removed = append(removed, k)
+			delete(req.Header, k)
+		}
+	}
+	return changed, removed
 }
 
 // encrypt replaces req's body with r.Encrypter's, and returns what decrypts
@@ -120,8 +130,8 @@ func (r *Runner) encrypt(ctx context.Context, line int, req *http.Request) (*Enc
 		setBody(req, enc.Body)
 		changed = append(changed, "body")
 	}
-	changed = append(changed, edit(req, enc.Header)...)
-	r.note("encrypted by", r.Encrypter.Name(), changed)
+	headers, removed := edit(req, enc.Header, enc.Remove)
+	r.note("encrypted by", r.Encrypter.Name(), append(changed, headers...), removed)
 	return enc, nil
 }
 
@@ -148,7 +158,7 @@ func (r *Runner) sign(ctx context.Context, line int, req *http.Request) error {
 	if err != nil {
 		return &Error{Line: line, Msg: "signer: " + err.Error(), Code: ExitRuntime}
 	}
-	changed := edit(req, s.Header)
+	changed, removed := edit(req, s.Header, s.Remove)
 	if len(s.Query) > 0 {
 		q := []string{}
 		if req.URL.RawQuery != "" {
@@ -160,15 +170,22 @@ func (r *Runner) sign(ctx context.Context, line int, req *http.Request) error {
 		}
 		req.URL.RawQuery = strings.Join(q, "&")
 	}
-	r.note("signed by", r.Signer.Name(), changed)
+	r.note("signed by", r.Signer.Name(), changed, removed)
 	return nil
 }
 
 // note queues a line saying what a signer or encrypter changed, printed
-// with the request line, as in "# signed by cmd: X-Sig". When nothing
-// changed, nothing is said.
-func (r *Runner) note(did, name string, changed []string) {
+// with the request line, as in "# signed by cmd: X-Sig; removed X-Mode".
+// When nothing changed, nothing is said.
+func (r *Runner) note(did, name string, changed, removed []string) {
+	var parts []string
 	if len(changed) > 0 {
-		r.notes = append(r.notes, fmt.Sprintf("# %s %s: %s", did, name, strings.Join(changed, ", ")))
+		parts = append(parts, strings.Join(changed, ", "))
+	}
+	if len(removed) > 0 {
+		parts = append(parts, "removed "+strings.Join(removed, ", "))
+	}
+	if len(parts) > 0 {
+		r.notes = append(r.notes, fmt.Sprintf("# %s %s: %s", did, name, strings.Join(parts, "; ")))
 	}
 }

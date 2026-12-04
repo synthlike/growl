@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -48,7 +49,7 @@ var req = hurl.Message{Method: "POST", URL: "http://a/x", Body: []byte("hi\n"),
 func TestSign(t *testing.T) {
 	dir := t.TempDir()
 	var stderr strings.Builder
-	c := &Command{Cmd: script(t, dir, `{"headers": [["x-sig", "s"], ["X-Sig", "t"]], "query": [["sig", "1"]]}`), File: "api.hurl", Stderr: &stderr}
+	c := &Command{Cmd: script(t, dir, `{"headers": [["x-sig", "s"], ["X-Sig", "t"]], "query": [["sig", "1"]], "remove": ["x-mode"]}`), File: "api.hurl", Stderr: &stderr}
 	s, err := c.Sign(context.Background(), 7, req)
 	if err != nil {
 		t.Fatal(err)
@@ -60,7 +61,8 @@ func TestSign(t *testing.T) {
 	if got := read(t, dir, "sign.env"); got != "api.hurl:7" {
 		t.Errorf("env: %s", got)
 	}
-	if strings.Join(s.Header["X-Sig"], ",") != "s,t" || len(s.Header) != 1 || len(s.Query) != 1 || s.Query[0] != [2]string{"sig", "1"} {
+	if strings.Join(s.Header["X-Sig"], ",") != "s,t" || len(s.Header) != 1 || len(s.Query) != 1 || s.Query[0] != [2]string{"sig", "1"} ||
+		!slices.Equal(s.Remove, []string{"x-mode"}) {
 		t.Errorf("signed = %+v", s)
 	}
 	if stderr.String() != "note\n" {
@@ -69,19 +71,19 @@ func TestSign(t *testing.T) {
 
 	// Every field is optional.
 	if s, err := (&Command{Cmd: `cat >/dev/null; echo '{}'`}).Sign(context.Background(), 1, req); err != nil ||
-		len(s.Header) != 0 || s.Query != nil {
+		len(s.Header) != 0 || s.Query != nil || s.Remove != nil {
 		t.Errorf("empty answer: %+v, %v", s, err)
 	}
 }
 
 func TestEncrypt(t *testing.T) {
 	dir := t.TempDir()
-	c := &Command{Cmd: script(t, dir, `{"body": "cmVxdWVzdA==", "headers": [["X-Key", "k"]]}`), File: "api.hurl"}
+	c := &Command{Cmd: script(t, dir, `{"body": "cmVxdWVzdA==", "headers": [["X-Key", "k"]], "remove": ["B"]}`), File: "api.hurl"}
 	enc, err := c.Encrypt(context.Background(), 3, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(enc.Body) != "request" || enc.Header.Get("X-Key") != "k" {
+	if string(enc.Body) != "request" || enc.Header.Get("X-Key") != "k" || !slices.Equal(enc.Remove, []string{"B"}) {
 		t.Errorf("encrypted = %+v", enc)
 	}
 	if got := read(t, dir, "request.json"); !strings.Contains(got, `"body":"aGkK"`) {
@@ -120,15 +122,19 @@ func TestEncrypt(t *testing.T) {
 func TestErrors(t *testing.T) {
 	ctx := context.Background()
 	sign := map[string]string{
-		`echo "no key" >&2; exit 2`:                          "exit status 2: no key",
-		`echo 'not json'`:                                    "reading its output: ",
-		`echo '{"headers": [["a"]]}'`:                        `want each header as [name, value], got ["a"]`,
-		`echo '{"header": [["a", "b"]]}'`:                    `reading its output: json: unknown field "header"`,
-		`echo '{"headers": [["Content-Length", "1"]]}'`:      "Content-Length can't be set",
-		`echo '{"headers": [["Host", "a"], ["host", "b"]]}'`: "Host can be set once",
-		`echo '{"query": [["a"]]}'`:                          `want each query parameter as [name, value], got ["a"]`,
-		`echo '{}{}'`:                                        "reading its output: more after the JSON object",
-		`echo '{"body": "aGk="}'`:                            `reading its output: json: unknown field "body"`,
+		`echo "no key" >&2; exit 2`:                             "exit status 2: no key",
+		`echo 'not json'`:                                       "reading its output: ",
+		`echo '{"headers": [["a"]]}'`:                           `want each header as [name, value], got ["a"]`,
+		`echo '{"header": [["a", "b"]]}'`:                       `reading its output: json: unknown field "header"`,
+		`echo '{"headers": [["Content-Length", "1"]]}'`:         "Content-Length can't be set",
+		`echo '{"headers": [["Host", "a"], ["host", "b"]]}'`:    "Host can be set once",
+		`echo '{"query": [["a"]]}'`:                             `want each query parameter as [name, value], got ["a"]`,
+		`echo '{}{}'`:                                           "reading its output: more after the JSON object",
+		`echo '{"remove": [""]}'`:                               `want header names to remove, got ""`,
+		`echo '{"remove": ["host"]}'`:                           "Host can't be removed",
+		`echo '{"remove": ["content-length"]}'`:                 "Content-Length can't be removed",
+		`echo '{"headers": [["X-A", "1"]], "remove": ["x-a"]}'`: "X-A can't be both set and removed",
+		`echo '{"body": "aGk="}'`:                               `reading its output: json: unknown field "body"`,
 	}
 	for cmd, want := range sign {
 		_, err := (&Command{Cmd: "cat >/dev/null; " + cmd}).Sign(ctx, 1, req)
@@ -139,6 +145,7 @@ func TestErrors(t *testing.T) {
 	encrypt := map[string]string{
 		`echo '{"body": "!"}'`:            "request: reading its output: json: cannot unmarshal",
 		`echo '{"body": "", "text": ""}'`: `request: want "body" or "text", not both`,
+		`echo '{"remove": ["Host"]}'`:     "request: Host can't be removed",
 		`echo '{"query": [["a", "b"]]}'`:  `request: reading its output: json: unknown field "query"`,
 		`echo "bad $1" >&2; exit 1`:       "request: exit status 1: bad request",
 	}

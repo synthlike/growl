@@ -265,21 +265,23 @@ request looks like this; headers are sorted by name and always include
 A response is `{"status": 200, "headers": [[…]], "body": "…"}`.
 
 **`-signer cmd`** gets the request as it will be sent and answers with
-headers to set and query parameters to append. It can't change the
-body:
+headers to set, headers to remove and query parameters to append. It
+can't change the body:
 
 ```json
 {"headers": [["X-Timestamp", "…"], ["X-Signature", "…"]],
+ "remove": ["X-Hiss-Mode"],
  "query": [["signature", "…"]]}
 ```
 
 **`-encrypt cmd`** runs twice for each request. `cmd request` runs first,
-before signing; it gets the request and can answer with the body to send
-and headers to set: `{"body": "…", "headers": [[…]]}`. Once the response
-is in, `cmd response` gets `{"request": …, "response": …}`, the request as
-sent and the response as received, and can answer with the body to print
-and check: `{"body": "…"}`. The response's status and headers stay the
-server's, so checks on them test the server.
+before signing; it gets the request and can answer with the body to send,
+headers to set and headers to remove: `{"body": "…", "headers": [[…]],
+"remove": [ … ]}`. Once the response is in, `cmd response` gets
+`{"request": …, "response": …}`, the request as sent and the response as
+received, and can answer with the body to print and check: `{"body": "…"}`.
+The response's status and headers stay the server's, so checks on them test
+the server.
 
 The two calls for one request share `$GROWL_STATE`, a private directory
 growl removes afterwards: a key made for the request can be kept there for
@@ -295,16 +297,17 @@ answer can give `"text"`. To read a text body, jq's `@base64d` decodes it:
 The rules:
 
 - The order is encrypt, sign, send, then decrypt.
-- Headers a command returns replace any of the same name. `Content-Length`
-  can't be set.
+- Headers a command returns replace any of the same name; those it names in
+  `remove` are removed. `Content-Length` can't be set, and neither it nor
+  `Host` can be removed. A header can't be both set and removed.
 - Unknown fields are an error, so a typo doesn't quietly send an unsigned
   request.
 - Every call gets `$GROWL_FILE` and `$GROWL_LINE`. Its stderr is shown, and
   a non-zero exit fails the request with it.
 - The word `request` or `response` goes after the command, as if typed
   there, so a command can be a script path with arguments.
-- The output notes only what a command changed: `# signed by cmd: X-Sig`.
-  A command that changed nothing gets no note.
+- The output notes only what a command changed: `# signed by cmd: X-Sig;
+  removed X-Hiss-Mode`. A command that changed nothing gets no note.
 
 In `examples/signers` (they need jq, openssl and xxd), each checked by
 `go test ./examples/...` against a server that verifies it:
