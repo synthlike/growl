@@ -318,6 +318,21 @@ The rules:
 - The output notes only what a command changed: `# signed by cmd: X-Sig;
   removed X-Hiss-Mode`. A command that changed nothing gets no note.
 
+The last rule but one lets one script do both jobs. Pass it a word of your
+own for signing, and switch on `$1`:
+
+```sh
+export GROWL_SIGNER="provider.sh sign" GROWL_ENCRYPT=provider.sh
+```
+
+```sh
+case $1 in
+sign)     … ;;  # answer headers to set
+request)  … ;;  # answer a body, or {}
+response) … ;;  # answer a body, or {}
+esac
+```
+
 In `examples/signers` (they need jq, openssl and xxd), each checked by
 `go test ./examples/...` against a server that verifies it:
 
@@ -388,6 +403,11 @@ match = *.hurl
 input = file
 cmd   = growl -stdin -line "$line" "$file"
 ```
+
+`input = file` matters: it sends the whole buffer, so `-line`, error
+locations and `$GROWL_LINE` all count lines from the top of the file.
+Without it, hiss sends only the paragraph under the cursor (or the
+selection), and line numbers count from there.
 
 For URLs and tokens, use hiss's environments (`[env]` sections with a
 `source` script). The active environment's script runs before each request,
