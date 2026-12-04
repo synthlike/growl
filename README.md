@@ -390,6 +390,8 @@ go install github.com/synthlike/growl/cmd/growl@latest
 ```
 
 growl needs Go 1.27 or later and uses only the standard library.
+`growl -version` says which one you have; [CHANGELOG.md](CHANGELOG.md) says
+what changed, with migration notes.
 
 ## Using it from hiss
 

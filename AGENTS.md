@@ -29,4 +29,6 @@ JSON asserts and captures, built to run one request at a time from an editor
 - Verify library APIs with `go doc` before using them; don't rely on memory.
 - Errors are `file:line: message`, so editors can jump to them. Exit codes
   follow hurl: 1 usage, 2 parse, 3 runtime, 4 assert.
+- Interface changes (flags, the hook protocol) go in `CHANGELOG.md` with
+  migration notes. New answer fields raise `signer.Protocol`.
 - Work in small runnable steps: `go vet ./... && go test ./...` passes before each commit.
