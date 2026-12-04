@@ -240,3 +240,33 @@ func TestVersion(t *testing.T) {
 		t.Errorf("code %d, output %q", code, out.String())
 	}
 }
+
+// -check sends nothing and runs no signer, encrypter or request.
+func TestCheck(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	defer srv.Close()
+	ran := filepath.Join(t.TempDir(), "ran")
+	hook := "touch " + ran + "; echo '{}'"
+	env := map[string]string{"base": srv.URL}
+	getenv := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
+	for _, tc := range []struct {
+		src, want string
+		code      int
+	}{
+		{"GET {{base}}/a\nHTTP 200\n[Captures]\nid: body\n\nGET {{base}}/{{id}}\n", "", 0},
+		{"GET {{base}}/{{nope}}\n\nGET {{nope}}/{{other}}\n", "a.hurl:1: undefined variable nope (pass --variable nope=… or set GROWL_VARIABLE_nope, HURL_VARIABLE_nope or nope)\n" +
+			"a.hurl:3: undefined variable other (pass --variable other=… or set GROWL_VARIABLE_other, HURL_VARIABLE_other or other)\n", 3},
+		{"GET {{base}}\n[Options]\n", "a.hurl:2: [Options] is not supported\n", 2},
+	} {
+		var out, errOut strings.Builder
+		code := run(context.Background(), []string{"-check", "-signer", hook, "-encrypt", hook, "-stdin", "a.hurl"},
+			strings.NewReader(tc.src), &out, &errOut, getenv, nil)
+		if code != tc.code || errOut.String() != tc.want || out.Len() != 0 {
+			t.Errorf("%q: code %d, out %q, err:\n%s\nwant code %d, err:\n%s", tc.src, code, out.String(), errOut.String(), tc.code, tc.want)
+		}
+	}
+	if _, err := os.Stat(ran); hits != 0 || err == nil {
+		t.Errorf("-check sent %d requests; hook ran: %v", hits, err == nil)
+	}
+}

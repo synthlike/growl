@@ -109,6 +109,15 @@ repo.hurl:10: undefined variable owner (captured by the request at line 1; run u
 Cookies work the same way: a request run alone has none from earlier
 responses, so run a login request with `-to`.
 
+`-check` sends nothing. It parses the file and reports each variable that
+wouldn't be defined, once, where it's first used, then exits 0, 2 for a
+parse error or 3 for an undefined variable. Captures count as defined for
+the requests after them. Run it in CI, or after upgrading growl:
+
+```sh
+growl -check -variables-file staging.env api.hurl
+```
+
 | Flag | What it does |
 | --- | --- |
 | `-line n` | Run only the request around line `n` |
@@ -116,6 +125,7 @@ responses, so run a login request with `-to`.
 | `-variable name=value` | Define a variable; repeat for more |
 | `-variables-file file` | Read `name=value` lines from a file; repeat for more |
 | `-stdin` | Read the file's text from stdin; the argument only names it (for unsaved editor buffers) |
+| `-check` | Parse the file and check its variables, without sending anything |
 | `-i` | Also print response headers |
 | `-timeout d` | Give up on a request after `d`, such as `30s` (default: never) |
 | `-signer cmd` | Add headers or query parameters to each request with a command; default `$GROWL_SIGNER` |
@@ -379,7 +389,7 @@ unsupported feature and its line. It never quietly skips part of a file.
 
 - Plain environment variables work, as well as `GROWL_VARIABLE_name`. hurl
   reads only `HURL_VARIABLE_name`, `--variable` and `--variables-file`.
-- `-line`, `-to` and `-stdin` are growl's own options.
+- `-line`, `-to`, `-stdin` and `-check` are growl's own options.
 - `-signer`, `-encrypt`, `GROWL_SIGNER` and `GROWL_ENCRYPT` are growl's own.
   hurl has no hooks for signing or encryption.
 - Output: growl always prints each request and response, and hides secrets.

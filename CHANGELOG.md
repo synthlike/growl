@@ -5,6 +5,8 @@ in `$GROWL_PROTOCOL` from v0.5.0 on.
 
 ## Unreleased
 
+- `-check` parses a file and reports each variable that wouldn't be
+  defined, without sending anything or running `-signer` or `-encrypt`.
 - XML request bodies, sent as written as `application/xml`, as hurl sends
   them. They must be well formed; `{{templates}}` in them aren't filled in,
   as in hurl.

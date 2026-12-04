@@ -28,12 +28,13 @@ func main() {
 }
 
 const usage = `usage: growl [-line n | -to n] [-variable name=value]... [-variables-file file]...
-             [-signer cmd] [-encrypt cmd] [-stdin] [-i] [-timeout d] file.hurl
+             [-signer cmd] [-encrypt cmd] [-stdin] [-check] [-i] [-timeout d] file.hurl
        growl -version
 
 Runs the requests in a Hurl file in order: all of them, only the one at
 -line, or the ones up to and including it with -to. Captures carry over
-to later requests.
+to later requests. -check parses them and checks their variables without
+sending anything.
 {{name}} is a capture, then -variable, then -variables-file, then
 GROWL_VARIABLE_name, HURL_VARIABLE_name or name from the environment.
 -encrypt runs a command to encrypt each request's body (cmd request) and
@@ -54,6 +55,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fromStdin := fs.Bool("stdin", false, "read the file's text from stdin; the file argument only names it")
 	headers := fs.Bool("i", false, "print response headers")
 	version := fs.Bool("version", false, "print growl's version and exit")
+	check := fs.Bool("check", false, "parse and check every variable is defined, without sending anything")
 	timeout := fs.Duration("timeout", 0, "per-request timeout, such as 30s (default none)")
 	fromEnv := func(k string) string {
 		if v, ok := getenv(k); ok {
@@ -155,6 +157,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			}
 			return "", false
 		},
+	}
+	if *check {
+		if err := r.Check(es); err != nil {
+			return report(err)
+		}
+		return 0
 	}
 	if *signerCmd != "" {
 		r.Signer = &signer.Command{Cmd: *signerCmd, File: name, Stderr: errOut}
