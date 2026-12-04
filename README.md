@@ -265,8 +265,8 @@ request looks like this; headers are sorted by name and always include
 A response is `{"status": 200, "headers": [[…]], "body": "…"}`.
 
 **`-signer cmd`** gets the request as it will be sent and answers with
-headers to set and query parameters to append, both optional. It can't
-change the body:
+headers to set and query parameters to append. It can't change the
+body:
 
 ```json
 {"headers": [["X-Timestamp", "…"], ["X-Signature", "…"]],
@@ -274,17 +274,23 @@ change the body:
 ```
 
 **`-encrypt cmd`** runs twice for each request. `cmd request` runs first,
-before signing; it gets the request and answers with the body to send
-and, optionally, headers to set: `{"body": "…", "headers": [[…]]}`. Once the
-response is in, `cmd response` gets `{"request": …, "response": …}`, the
-request as sent and the response as received, and answers with the body to
-print and check: `{"body": "…"}`. The response's status and headers stay
-the server's, so checks on them test the server. To leave a body as it is,
-return the one you got.
+before signing; it gets the request and can answer with the body to send
+and headers to set: `{"body": "…", "headers": [[…]]}`. Once the response
+is in, `cmd response` gets `{"request": …, "response": …}`, the request as
+sent and the response as received, and can answer with the body to print
+and check: `{"body": "…"}`. The response's status and headers stay the
+server's, so checks on them test the server.
 
 The two calls for one request share `$GROWL_STATE`, a private directory
 growl removes afterwards: a key made for the request can be kept there for
 its response, and never passes through growl.
+
+Every field of every answer is optional, so `{}` changes nothing. That
+makes an encrypter that only sometimes changes a body, or one that only
+reads responses (to drop a stale session on a 401, say), easy to write,
+and growl doesn't claim it did anything. Instead of a base64 `"body"`, an
+answer can give `"text"`. To read a text body, jq's `@base64d` decodes it:
+`jq -r '.body | @base64d'`.
 
 The rules:
 
@@ -297,6 +303,8 @@ The rules:
   a non-zero exit fails the request with it.
 - The word `request` or `response` goes after the command, as if typed
   there, so a command can be a script path with arguments.
+- The output notes only what a command changed: `# signed by cmd: X-Sig`.
+  A command that changed nothing gets no note.
 
 In `examples/signers` (they need jq, openssl and xxd), each checked by
 `go test ./examples/...` against a server that verifies it:

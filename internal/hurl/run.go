@@ -45,9 +45,10 @@ type Runner struct {
 	// after it's encrypted.
 	Signer Signer
 
-	captures map[string]any
-	jar      *cookiejar.Jar
-	notes    []string // what the encrypter and signer did to this request
+	captures  map[string]any
+	jar       *cookiejar.Jar
+	notes     []string // what the encrypter and signer did to this request
+	decrypted bool     // whether the encrypter changed its response's body
 }
 
 // NewClient returns a client that, like hurl by default, doesn't follow
@@ -90,7 +91,7 @@ func (r *Runner) Run(ctx context.Context, e Entry) error {
 		return err
 	}
 	r.addCookies(req)
-	r.notes = nil
+	r.notes, r.decrypted = nil, false
 	var enc *Encrypted
 	if r.Encrypter != nil {
 		if enc, err = r.encrypt(ctx, e.Line, req); err != nil {
@@ -127,8 +128,8 @@ func (r *Runner) Run(ctx context.Context, e Entry) error {
 	dur := time.Since(start)
 	if enc != nil {
 		got := Message{Status: hr.StatusCode, Header: hr.Header.Clone(), Body: data}
-		if data, err = enc.Decrypt(ctx, sent, got); err != nil {
-			return &Error{Line: e.Line, Msg: "decrypt: " + err.Error(), Code: ExitRuntime}
+		if data, err = r.decrypt(ctx, e.Line, enc, sent, got); err != nil {
+			return err
 		}
 	}
 	resp := &response{Response: hr, data: data, dur: dur}
@@ -142,7 +143,7 @@ func (r *Runner) Run(ctx context.Context, e Entry) error {
 	}
 
 	fmt.Fprintf(r.Out, "%s %s  %s\n", hr.Proto, hr.Status, resp.dur.Round(time.Millisecond))
-	if enc != nil {
+	if r.decrypted {
 		fmt.Fprintf(r.Out, "# body decrypted by %s\n", r.Encrypter.Name())
 	}
 	if r.Headers {

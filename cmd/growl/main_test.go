@@ -205,6 +205,8 @@ func TestSignerAndEncrypt(t *testing.T) {
 		{nil, nil, "\nHTTP/1.1 200 OK"},
 		{[]string{"-encrypt", encrypt}, nil, "# encrypted by " + encrypt + ": body\n"},
 		{nil, map[string]string{"GROWL_ENCRYPT": encrypt}, "# body decrypted by " + encrypt + "\nopened\n"},
+		// A pass-through encrypter says nothing.
+		{[]string{"-encrypt", `cat >/dev/null; echo '{}'; :`}, nil, srv.URL + "\nHTTP/1.1 200 OK"},
 	} {
 		getenv := func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok }
 		var out strings.Builder

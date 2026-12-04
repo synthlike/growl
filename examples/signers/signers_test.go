@@ -162,7 +162,8 @@ func TestAESRSA(t *testing.T) {
 	if got != `{"sku": "w"}` {
 		t.Errorf("server decrypted %q", got)
 	}
-	if !strings.Contains(out, "# encrypted by ") || !strings.Contains(out, "# body decrypted by ") {
+	// Both requests are encrypted; only the first response is.
+	if strings.Count(out, "# encrypted by ") != 2 || strings.Count(out, "# body decrypted by ") != 1 {
 		t.Errorf("output doesn't say what happened:\n%s", out)
 	}
 }

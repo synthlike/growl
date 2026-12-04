@@ -47,12 +47,17 @@ type Encrypter interface {
 
 // Encrypted is an encrypted request body, and how to decrypt the response.
 type Encrypted struct {
-	Body   []byte
+	Body   []byte      // the body to send; nil leaves it as it is
 	Header http.Header // set, replacing headers of the same name
 	// Decrypt returns the response's body, given the request as sent.
-	Decrypt func(ctx context.Context, req, resp Message) ([]byte, error)
+	Decrypt func(ctx context.Context, req, resp Message) (*Decrypted, error)
 	// Close releases what Encrypt and Decrypt share.
 	Close func()
+}
+
+// Decrypted is a response's decrypted body.
+type Decrypted struct {
+	Body []byte // the body to print and check; nil leaves it as it is
 }
 
 // message reads req into a Message, leaving req able to send its body.
@@ -80,18 +85,23 @@ func setBody(req *http.Request, b []byte) {
 	req.GetBody = func() (io.ReadCloser, error) { return io.NopCloser(bytes.NewReader(b)), nil }
 }
 
-// setHeaders sets each header in h on req, replacing any of the same name,
-// and returns their names.
-func setHeaders(req *http.Request, h http.Header) []string {
-	names := slices.Sorted(maps.Keys(h))
-	for _, k := range names {
+// edit sets each header in h on req, replacing any of the same name. It
+// returns the names of headers whose values it changed, for the note.
+func edit(req *http.Request, h http.Header) (changed []string) {
+	for _, k := range slices.Sorted(maps.Keys(h)) {
 		if k == "Host" {
+			if h.Get(k) != cmp.Or(req.Host, req.URL.Host) {
+				changed = append(changed, k)
+			}
 			req.Host = h.Get(k)
 			continue
 		}
+		if !slices.Equal(req.Header[k], h[k]) {
+			changed = append(changed, k)
+		}
 		req.Header[k] = h[k]
 	}
-	return names
+	return changed
 }
 
 // encrypt replaces req's body with r.Encrypter's, and returns what decrypts
@@ -105,10 +115,27 @@ func (r *Runner) encrypt(ctx context.Context, line int, req *http.Request) (*Enc
 	if err != nil {
 		return nil, &Error{Line: line, Msg: "encrypt: " + err.Error(), Code: ExitRuntime}
 	}
-	setBody(req, enc.Body)
-	names := setHeaders(req, enc.Header)
-	r.note("encrypted by %s: %s", r.Encrypter.Name(), strings.Join(append([]string{"body"}, names...), ", "))
+	var changed []string
+	if enc.Body != nil && !bytes.Equal(enc.Body, m.Body) {
+		setBody(req, enc.Body)
+		changed = append(changed, "body")
+	}
+	changed = append(changed, edit(req, enc.Header)...)
+	r.note("encrypted by", r.Encrypter.Name(), changed)
 	return enc, nil
+}
+
+// decrypt returns the response's body as r.Encrypter decrypts it.
+func (r *Runner) decrypt(ctx context.Context, line int, enc *Encrypted, sent, got Message) ([]byte, error) {
+	d, err := enc.Decrypt(ctx, sent, got)
+	if err != nil {
+		return nil, &Error{Line: line, Msg: "decrypt: " + err.Error(), Code: ExitRuntime}
+	}
+	if d.Body == nil || bytes.Equal(d.Body, got.Body) {
+		return got.Body, nil
+	}
+	r.decrypted = true
+	return d.Body, nil
 }
 
 // sign adds r.Signer's headers and query parameters to req.
@@ -121,7 +148,7 @@ func (r *Runner) sign(ctx context.Context, line int, req *http.Request) error {
 	if err != nil {
 		return &Error{Line: line, Msg: "signer: " + err.Error(), Code: ExitRuntime}
 	}
-	names := setHeaders(req, s.Header)
+	changed := edit(req, s.Header)
 	if len(s.Query) > 0 {
 		q := []string{}
 		if req.URL.RawQuery != "" {
@@ -129,16 +156,19 @@ func (r *Runner) sign(ctx context.Context, line int, req *http.Request) error {
 		}
 		for _, p := range s.Query {
 			q = append(q, queryEscape(p[0])+"="+queryEscape(p[1]))
-			names = append(names, "?"+p[0])
+			changed = append(changed, "?"+p[0])
 		}
 		req.URL.RawQuery = strings.Join(q, "&")
 	}
-	r.note("signed by %s: %s", r.Signer.Name(), strings.Join(names, ", "))
+	r.note("signed by", r.Signer.Name(), changed)
 	return nil
 }
 
-// note queues a line saying what a signer or encrypter did, printed with
-// the request line.
-func (r *Runner) note(format string, args ...any) {
-	r.notes = append(r.notes, "# "+fmt.Sprintf(format, args...))
+// note queues a line saying what a signer or encrypter changed, printed
+// with the request line, as in "# signed by cmd: X-Sig". When nothing
+// changed, nothing is said.
+func (r *Runner) note(did, name string, changed []string) {
+	if len(changed) > 0 {
+		r.notes = append(r.notes, fmt.Sprintf("# %s %s: %s", did, name, strings.Join(changed, ", ")))
+	}
 }

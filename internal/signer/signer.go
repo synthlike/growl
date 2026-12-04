@@ -14,11 +14,13 @@
 // answers {"headers": [[…]], "query": [[…]]}, both optional.
 //
 // The encrypter runs as "cmd request" before signing (the word goes after
-// the command, as git passes a file to its editor command), getting the request
-// and answering {"body": "<base64>", "headers": [[…]]}, body required; then
-// as "cmd response", getting {"request": …as sent…, "response": …} and
-// answering {"body": "<base64>"}. Both calls share GROWL_STATE, a private
-// directory removed once the response is handled.
+// the command, as git passes a file to its editor command), getting the
+// request and answering {"body": "<base64>", "headers": [[…]]}; then as
+// "cmd response", getting {"request": …as sent…, "response": …} and
+// answering {"body": "<base64>"}. All fields are optional: without a body,
+// the body stays as it is. "text" gives a body as plain text instead of
+// "body". Both calls share GROWL_STATE, a private directory removed once
+// the response is handled.
 //
 // Headers a command returns are set, replacing any of the same name;
 // Content-Length can't be set. Query parameters are appended. Unknown fields
@@ -97,6 +99,24 @@ func headers(pairs [][]string) (http.Header, error) {
 	return h, nil
 }
 
+// body is the body in an answer: nil without one.
+type body struct {
+	Body *[]byte `json:"body"` // base64, by encoding/json
+	Text *string `json:"text"`
+}
+
+func (b body) check() ([]byte, error) {
+	switch {
+	case b.Body != nil && b.Text != nil:
+		return nil, errors.New(`want "body" or "text", not both`)
+	case b.Body != nil:
+		return append([]byte{}, *b.Body...), nil
+	case b.Text != nil:
+		return append([]byte{}, *b.Text...), nil
+	}
+	return nil, nil
+}
+
 func (c *Command) Sign(ctx context.Context, line int, req hurl.Message) (*hurl.Signed, error) {
 	var out struct {
 		Headers [][]string `json:"headers"`
@@ -126,29 +146,28 @@ func (c *Command) Encrypt(ctx context.Context, line int, req hurl.Message) (*hur
 	}
 	closeState := func() { os.RemoveAll(state) }
 	var out struct {
-		Body    *[]byte    `json:"body"`
 		Headers [][]string `json:"headers"`
+		body
 	}
 	if err := c.call(ctx, []string{"request"}, line, state, toWire(req), &out); err != nil {
 		closeState()
 		return nil, err
 	}
 	h, err := headers(out.Headers)
-	if err == nil && out.Body == nil {
-		err = errors.New(`request: want "body" in the output`)
+	var b []byte
+	if err == nil {
+		b, err = out.body.check()
 	}
 	if err != nil {
 		closeState()
-		return nil, err
+		return nil, fmt.Errorf("request: %w", err)
 	}
 	return &hurl.Encrypted{
-		Body:   *out.Body,
+		Body:   b,
 		Header: h,
 		Close:  closeState,
-		Decrypt: func(ctx context.Context, req, resp hurl.Message) ([]byte, error) {
-			var out struct {
-				Body *[]byte `json:"body"`
-			}
+		Decrypt: func(ctx context.Context, req, resp hurl.Message) (*hurl.Decrypted, error) {
+			var out body
 			in := struct {
 				Request  message `json:"request"`
 				Response message `json:"response"`
@@ -156,10 +175,11 @@ func (c *Command) Encrypt(ctx context.Context, line int, req hurl.Message) (*hur
 			if err := c.call(ctx, []string{"response"}, line, state, in, &out); err != nil {
 				return nil, err
 			}
-			if out.Body == nil {
-				return nil, errors.New(`response: want "body" in the output`)
+			b, err := out.check()
+			if err != nil {
+				return nil, fmt.Errorf("response: %w", err)
 			}
-			return *out.Body, nil
+			return &hurl.Decrypted{Body: b}, nil
 		},
 	}, nil
 }

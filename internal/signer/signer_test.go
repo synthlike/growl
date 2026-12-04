@@ -67,8 +67,9 @@ func TestSign(t *testing.T) {
 		t.Errorf("stderr %q", stderr.String())
 	}
 
-	// Both fields are optional.
-	if s, err := (&Command{Cmd: `cat >/dev/null; echo '{}'`}).Sign(context.Background(), 1, req); err != nil || len(s.Header) != 0 || s.Query != nil {
+	// Every field is optional.
+	if s, err := (&Command{Cmd: `cat >/dev/null; echo '{}'`}).Sign(context.Background(), 1, req); err != nil ||
+		len(s.Header) != 0 || s.Query != nil {
 		t.Errorf("empty answer: %+v, %v", s, err)
 	}
 }
@@ -93,8 +94,8 @@ func TestEncrypt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(plain) != "plain" {
-		t.Errorf("decrypted = %q", plain)
+	if string(plain.Body) != "plain" {
+		t.Errorf("decrypted = %+v", plain)
 	}
 	got := read(t, dir, "response.json")
 	for _, s := range []string{`"request":{"method":"POST"`, `"response":{"status":200,"headers":[["X-Iv","v"]],"body":"/wA="}`} {
@@ -127,6 +128,7 @@ func TestErrors(t *testing.T) {
 		`echo '{"headers": [["Host", "a"], ["host", "b"]]}'`: "Host can be set once",
 		`echo '{"query": [["a"]]}'`:                          `want each query parameter as [name, value], got ["a"]`,
 		`echo '{}{}'`:                                        "reading its output: more after the JSON object",
+		`echo '{"body": "aGk="}'`:                            `reading its output: json: unknown field "body"`,
 	}
 	for cmd, want := range sign {
 		_, err := (&Command{Cmd: "cat >/dev/null; " + cmd}).Sign(ctx, 1, req)
@@ -135,9 +137,10 @@ func TestErrors(t *testing.T) {
 		}
 	}
 	encrypt := map[string]string{
-		`echo '{}'`:                 `request: want "body" in the output`,
-		`echo '{"body": "!"}'`:      "request: reading its output: json: cannot unmarshal",
-		`echo "bad $1" >&2; exit 1`: "request: exit status 1: bad request",
+		`echo '{"body": "!"}'`:            "request: reading its output: json: cannot unmarshal",
+		`echo '{"body": "", "text": ""}'`: `request: want "body" or "text", not both`,
+		`echo '{"query": [["a", "b"]]}'`:  `request: reading its output: json: unknown field "query"`,
+		`echo "bad $1" >&2; exit 1`:       "request: exit status 1: bad request",
 	}
 	for cmd, want := range encrypt {
 		// The phase goes after the command, so : swallows it here.
@@ -146,12 +149,43 @@ func TestErrors(t *testing.T) {
 			t.Errorf("encrypt %s: got %v, want %s", cmd, err, want)
 		}
 	}
-	enc, err := (&Command{Cmd: `cat >/dev/null; [ "$1" = request ] && echo '{"body": ""}' || echo '{}'; :`}).Encrypt(ctx, 1, req)
+	enc, err := (&Command{Cmd: `cat >/dev/null; [ "$1" = request ] && echo '{}' || echo '{"body": "", "text": ""}'; :`}).Encrypt(ctx, 1, req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer enc.Close()
-	if _, err := enc.Decrypt(ctx, req, hurl.Message{Status: 200}); err == nil || err.Error() != `response: want "body" in the output` {
-		t.Errorf("decrypt without body: %v", err)
+	if _, err := enc.Decrypt(ctx, req, hurl.Message{Status: 200}); err == nil || err.Error() != `response: want "body" or "text", not both` {
+		t.Errorf("decrypt with both: %v", err)
 	}
 }
+
+// TestBodies checks that "body", "text" or neither can give a body in both
+// phases, and that an empty one isn't taken for none.
+func TestBodies(t *testing.T) {
+	ctx := context.Background()
+	for answer, want := range map[string]*string{
+		`{}`:               nil,
+		`{"body": ""}`:     ptr(""),
+		`{"text": ""}`:     ptr(""),
+		`{"body": "aGk="}`: ptr("hi"),
+		`{"text": "é"}`:    ptr("é"),
+	} {
+		c := &Command{Cmd: `cat >/dev/null; echo '` + answer + `'; :`}
+		enc, err := c.Encrypt(ctx, 1, req)
+		if err != nil {
+			t.Fatalf("%s: %v", answer, err)
+		}
+		d, err := enc.Decrypt(ctx, req, hurl.Message{Status: 200})
+		enc.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", answer, err)
+		}
+		for phase, b := range map[string][]byte{"request": enc.Body, "response": d.Body} {
+			if want == nil && b != nil || want != nil && (b == nil || string(b) != *want) {
+				t.Errorf("%s: %s body %q (nil %v), want %v", answer, phase, b, b == nil, want)
+			}
+		}
+	}
+}
+
+func ptr(s string) *string { return &s }

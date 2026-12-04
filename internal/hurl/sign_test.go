@@ -42,12 +42,12 @@ func (e *rot13) Encrypt(_ context.Context, line int, m Message) (*Encrypted, err
 		Body:   rot(m.Body),
 		Header: http.Header{"Content-Type": {"text/rot13"}, "X-Key": {"k"}},
 		Close:  func() { e.closed++ },
-		Decrypt: func(_ context.Context, req, resp Message) ([]byte, error) {
+		Decrypt: func(_ context.Context, req, resp Message) (*Decrypted, error) {
 			e.sent = req
 			if resp.Header.Get("X-Encrypted") == "" {
-				return resp.Body, nil
+				return &Decrypted{}, nil
 			}
-			return rot(resp.Body), nil
+			return &Decrypted{Body: rot(resp.Body)}, nil
 		},
 	}, nil
 }
@@ -154,5 +154,52 @@ func TestSignerSeesCookies(t *testing.T) {
 	}
 	if len(s.saw) != 2 || s.saw[0].Header.Get("Cookie") != "" || s.saw[1].Header.Get("Cookie") != "session=abc" {
 		t.Errorf("signer saw %+v, want no cookie then session=abc", s.saw)
+	}
+}
+
+// passThrough is an encrypter and signer that changes nothing.
+type passThrough struct{}
+
+func (p *passThrough) Name() string { return "pass" }
+
+func (p *passThrough) Encrypt(_ context.Context, line int, m Message) (*Encrypted, error) {
+	return &Encrypted{
+		Body:   m.Body, // the same body is no change
+		Header: http.Header{"Content-Type": m.Header["Content-Type"]},
+		Close:  func() {},
+		Decrypt: func(_ context.Context, req, resp Message) (*Decrypted, error) {
+			return &Decrypted{}, nil
+		},
+	}, nil
+}
+
+func (p *passThrough) Sign(_ context.Context, line int, m Message) (*Signed, error) {
+	return &Signed{}, nil
+}
+
+func TestRunPassThrough(t *testing.T) {
+	var got *http.Request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r
+		io.WriteString(w, "plain")
+	}))
+	defer srv.Close()
+	p := &passThrough{}
+	var out strings.Builder
+	r := &Runner{Client: NewClient(0), Out: &out, Encrypter: p, Signer: p}
+	es, err := Parse("POST " + srv.URL + "\nContent-Type: text/plain\n`hello`\nHTTP 200\n[Asserts]\nbody == \"plain\"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Run(context.Background(), es[0]); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+
+	// Nothing to change: no notes, and the request goes out as written.
+	if strings.Contains(out.String(), "#") {
+		t.Errorf("notes for a request nothing changed:\n%s", out.String())
+	}
+	if got.Header.Get("Content-Type") != "text/plain" {
+		t.Errorf("server saw %v", got.Header)
 	}
 }
