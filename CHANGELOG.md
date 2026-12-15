@@ -3,7 +3,7 @@
 Interface changes come with migration notes. The hook protocol's version is
 in `$GROWL_PROTOCOL` from v0.5.0 on.
 
-## Unreleased
+## v0.6.0
 
 - `-check` parses a file and reports each variable that wouldn't be
   defined, without sending anything or running `-signer` or `-encrypt`.
